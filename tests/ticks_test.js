@@ -38,3 +38,13 @@ assert.deepStrictEqual(r, { "Early Applicant": 1, Keyskills: 1, Location: 1, "Wo
 assert.strictEqual(T.isGreen("rgba(26, 160, 83, 0)"), false);
 assert.strictEqual(T.isGreen("rgb(26, 160, 83)"), true);
 console.log("TICKS OK");
+
+// the self-update reads version.json: it must always equal manifest.json's version
+{
+  const fs = require("fs"), path = require("path");
+  const dir = path.join(__dirname, "..", "extension");
+  const m = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")).version;
+  const v = JSON.parse(fs.readFileSync(path.join(dir, "version.json"), "utf8")).version;
+  if (m !== v) { console.error(`version.json ${v} != manifest ${m}`); process.exit(1); }
+  console.log("VERSION OK", m);
+}

@@ -32,9 +32,14 @@ chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 // manifest.json), reload the extension automatically – no more clicking ↻ on chrome://extensions.
 async function selfUpdate() {
   try {
-    const r = await fetch(chrome.runtime.getURL("manifest.json") + "?t=" + Date.now(), { cache: "no-store" });
+    // version.json is an ordinary file, always read fresh from disk (manifest.json can be served from memory)
+    const r = await fetch(chrome.runtime.getURL("version.json") + "?t=" + Date.now(), { cache: "no-store" });
     const disk = await r.json();
-    if (disk.version && disk.version !== chrome.runtime.getManifest().version) chrome.runtime.reload();
+    if (!disk.version || disk.version === chrome.runtime.getManifest().version) return;
+    const { lastReload = 0 } = await chrome.storage.local.get("lastReload");
+    if (Date.now() - lastReload < 5 * 60 * 1000) return; // never loop if the two version numbers disagree
+    await chrome.storage.local.set({ lastReload: Date.now() });
+    chrome.runtime.reload();
   } catch (e) { /* keep running the current version */ }
 }
 chrome.runtime.onMessage.addListener((msg) => { if (msg && msg.type) setTimeout(selfUpdate, 1500); return false; });
