@@ -319,7 +319,7 @@
       coverTimer = setTimeout(() => cover(`<div>No answer from your dashboard yet (is the SSH tunnel running?)<br>` +
         `<a href="#" data-show style="font-size:14px;color:#6b7280">show the page anyway</a></div>`), 25000);
       capture(0);
-    } else if (/naukri\.com\/[^/?#]*-jobs/.test(location.href)) {
+    } else if (/naukri\.com\/([^/?#]*-jobs|mnjuser\/recommendedjobs)/.test(location.href)) {
       checkSearch();
     }
   }
