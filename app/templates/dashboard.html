@@ -45,7 +45,7 @@
 </div>
 {% if counts['needs_jd'] %}
 <div class="panel" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-  <b>Step 2 · {{ counts['needs_jd'] }} job(s) waiting for the Naukri check</b> <span class="small muted">(hidden from the dashboard until Naukri shows ✓ Keyskills and ✓ Work Experience; ✗ or unreadable = never shown)</span>
+  <b>Step 2 · {{ counts['needs_jd'] }} job(s) waiting for the Naukri check</b> <span class="small muted">(not listed anywhere until Naukri shows ✓ Keyskills and ✓ Work Experience; ✗ or unreadable = never listed)</span>
   <a class="btn p" href="/check/start" target="_blank" rel="noopener">Start checking on Naukri ↗</a>
 </div>
 {% endif %}
@@ -104,7 +104,6 @@
   <select name="cat" style="max-width:190px"><option value="">Company category: any</option>{% for k, v in CATS.items() %}<option value="{{k}}" {{ 'selected' if f.cat==k }}>{{ v }}</option>{% endfor %}</select>
   <select name="exp" style="max-width:140px"><option value="">Experience: any</option><option value="3plus" {{ 'selected' if f.exp=='3plus' }}>3+ years</option></select>
   <select name="fresh" style="max-width:140px"><option value="">Freshness: any</option>{% for d in ('3','7','15') %}<option value="{{d}}" {{ 'selected' if f.fresh==d }}>Last {{d}} days</option>{% endfor %}</select>
-  <select name="match" style="max-width:150px"><option value="">Match: any</option><option value="match" {{ 'selected' if f.match=='match' }}>Match (Naukri ✓)</option><option value="nomatch" {{ 'selected' if f.match=='nomatch' }}>Not match (Naukri ✗)</option><option value="unverified" {{ 'selected' if f.match=='unverified' }}>Not verified</option></select>
   <select name="status" style="max-width:150px"><option value="">Status: any</option>{% for s in STATUSES %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
   <button class="btn">Filter</button> <a class="small" href="/?view={{ view }}">clear</a>
 </form>

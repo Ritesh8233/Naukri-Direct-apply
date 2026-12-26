@@ -244,12 +244,15 @@ assert f"{gc['foreign_mnc']['companies']} <small" in html and "/ 30 companies" i
 fa = con.execute("SELECT * FROM jobs WHERE id=?", (q[0],)).fetchone()
 nm = con.execute("SELECT * FROM jobs WHERE id=?", (q[2],)).fetchone()
 assert fa["title"] in html and nm["title"] not in html, "only ✓✓ jobs are displayed"
-for v in ("sections", "needs_jd", "shortlisted", "eligible_more", "applied", "rejected", "ineligible", "all"):
+for v in ("sections", "pending", "approved", "saved", "applied", "failed", "all", "needs_jd"):
     assert c.get(f"/?view={v}&cat=foreign_mnc&fresh=15&match=unverified&exp=3plus").status_code == 200, v
 assert c.get("/companies?show=all").status_code == 200
 key = companies.normalize("NewCo1 Labs")
 c.post("/companies?show=all", data={"_csrf": "t", f"cat:{key}": "startup"})
 assert companies.category_of(con, "NewCo1 Labs") == "startup"
+for v in ("pending", "approved", "saved", "applied", "failed"):
+    assert nm["title"] not in c.get(f"/?view={v}").data.decode(), v
+assert "Verification queue" not in html and "Not matching" not in html and "All jobs" not in html
 ok("19. dashboard shows Section A/B with company counts; only ✓✓ jobs listed; tabs/filters render; manual classification saved")
 
 # expired job: Naukri redirects to '...-jobs?expJD=true'; Next must move on, never reopen it

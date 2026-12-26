@@ -25,22 +25,15 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 
 STATUSES = ["Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied",
             "Failed", "Rejected", "Expired", "Duplicate Skipped"]
+# Every dashboard tab shows ONLY jobs where Naukri itself showed ✓ Keyskills AND ✓ Work Experience.
+# Jobs still to check, ✗ jobs, expired and duplicates are never listed (only the "to check" count is shown).
+GREEN = "verify_state='verified' AND nk_keyskills=1 AND nk_experience=1"
 VIEWS = {
-    "needs_jd": ("Verification queue (hidden)",
-                 "status IN ('Discovered','Shortlisted','Saved') AND COALESCE(verify_state,'unverified')!='verified' "
-                 "AND target_group IS NOT NULL"),
-    "shortlisted": ("All ✓✓ eligible", "eligible=1 AND status IN ('Shortlisted','Saved','Pending Approval','Approved')"),
-    "pending": ("Pending approval", "status='Pending Approval'"),
-    "approved": ("Approved – apply now", "status IN ('Approved','Submitting')"),
-    "applied": ("Already applied", "status='Applied'"),
-    "rejected": ("Rejected", "status='Rejected'"),
-    "saved": ("Saved", "saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped')"),
-    "failed": ("Failed", "status='Failed'"),
-    "ineligible": ("Not matching (Naukri ✗)", "status='Discovered' AND verify_state='verified' AND eligible=0"),
-    "eligible_more": ("✓✓ at other companies", "eligible=1 AND target_group IS NULL AND status IN ('Discovered','Shortlisted','Saved')"),
-    "expired": ("Expired on Naukri", "status='Expired'"),
-    "duplicates": ("Duplicates skipped", "status='Duplicate Skipped'"),
-    "all": ("All jobs", "1=1"),
+    "pending": ("Pending approval", GREEN + " AND status='Pending Approval'"),
+    "approved": ("Approved – apply now", GREEN + " AND status IN ('Approved','Submitting')"),
+    "saved": ("Saved", GREEN + " AND saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped','Expired')"),
+    "applied": ("Applied", GREEN + " AND status='Applied'"),
+    "failed": ("Failed", GREEN + " AND status='Failed'"),
 }
 FILTERS = {  # dashboard filter -> SQL (values are fixed here, never taken from the request)
     "cat": {c: f"company_norm IN (SELECT name_norm FROM companies WHERE category='{c}')" for c in companies.CATEGORIES},
@@ -182,6 +175,7 @@ def overview():
 @app.route("/")
 def dashboard():
     counts = {k: g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {v[1]}").fetchone()[0] for k, v in VIEWS.items()}
+    counts["needs_jd"] = g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {CHECK_QUEUE}", (_retry_cutoff(),)).fetchone()[0]
     default = "sections"
     view = request.args.get("view", default)
     if view not in VIEWS and view != "sections":

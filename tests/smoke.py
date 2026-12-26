@@ -253,7 +253,7 @@ for applied_flag in (False, True):  # text fallback (bookmarklet) and the extens
     assert res["outcome"] == "already_applied" and res["status"] == "Applied" and res["eligible"] in (True, False), res
     row = con2.execute("SELECT status FROM jobs WHERE url LIKE ?", ("%" + url[-12:],)).fetchone()
     assert row["status"] == "Applied"
-    assert url not in c.get("/?view=shortlisted").data.decode() and url not in c.get("/?view=needs_jd").data.decode()
+    assert url not in c.get("/?view=shortlisted").data.decode() and url not in c.get("/?view=saved").data.decode()
 print("Applied on Naukri page -> recorded Applied, hidden from lists")
 
 # ---- search-results page cards (Freshness 3 days) ----
@@ -272,7 +272,8 @@ print("capture_list:", res)
 assert res["new"] == 2 and res["already_applied"] == 1 and res["exp_mismatch"] == 1, res
 g1 = con2.execute("SELECT * FROM jobs WHERE naukri_job_id='241226111111'").fetchone()
 assert g1["company"] == "Acme AI" and g1["location"] == "Pune" and g1["exp_ok"] == 1 and g1["skills_ok"] is None and g1["status"] == "Discovered"
-assert "GenAI Engineer" in c.get("/?view=needs_jd").data.decode()
+assert "GenAI Engineer" not in c.get("/").data.decode(), "unverified job must not be listed"
+assert con2.execute("SELECT target_group FROM jobs WHERE naukri_job_id='241226111111'").fetchone()[0] == "foreign_mnc"
 assert "jobAge=3" in c.get("/").data.decode()
 
 print(cycle.run(send_email=False))
