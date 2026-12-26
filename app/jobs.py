@@ -169,9 +169,17 @@ def rescore(con, job_id, p=None):
             a[part]["resume_ok"] = a[part]["ok"]
             a[part]["ok"] = v
             a[part]["source"] = "Naukri job match score"
+    # Rule: for a Naukri job, only Naukri's own Keyskills tick counts. Until the job page has been
+    # checked, skills stay "not checked" (the resume-vs-email guess is kept only for reference).
+    if "naukri.com/job-listings-" in (row["url"] or "") and nk["skills"] is None:
+        a["skills"]["resume_ok"] = a["skills"]["ok"]
+        a["skills"]["ok"] = None
+        a["skills"]["source"] = "not checked on Naukri yet"
     if row["nk_early"] is not None:
         con.execute("UPDATE jobs SET early_applicant=? WHERE id=?", ("yes" if row["nk_early"] else "no", job_id))
     a["eligible"] = 1 if (a["skills"]["ok"] == 1 and a["experience"]["ok"] == 1) else 0
+    if not a["eligible"]:
+        a["overall"] = min(a["overall"], 40)  # never show a high % for a job that is not eligible
     if any(v is not None for v in nk.values()):
         a["reason"] = ("Eligible by Naukri's job match score (Keyskills ✓, Work Experience ✓)." if a["eligible"] else
                        "Not eligible by Naukri's job match score: " +

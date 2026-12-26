@@ -60,11 +60,11 @@
   <td class="small">{{ r.location or '—' }}</td>
   <td class="small">{{ r.experience_text or '—' }}</td>
   <td class="small">{{ r.posted_date or (r.first_seen or '')[:10] }} <span class="muted">{{ r.bucket }}</span></td>
-  <td><span class="dot {{ r.skills_ok|dot }}">{{ {1:'Match',0:'No match'}.get(r.skills_ok,'Unconfirmed') }}</span></td>
+  <td><span class="dot {{ r.skills_ok|dot }}">{{ {1:'Match',0:'No match'}.get(r.skills_ok,'Not checked') }}</span>{% if r.nk_score_html %} <span class="small muted" title="From Naukri's own Job match score">Naukri</span>{% endif %}</td>
   <td><span class="dot {{ r.exp_ok|dot }}">{{ {1:'Match',0:'No match'}.get(r.exp_ok,'Unconfirmed') }}</span></td>
   <td><span class="dot {{ r.loc_ok|dot }}">{{ {1:'Match',0:'Different'}.get(r.loc_ok,'Unknown') }}</span></td>
   <td><span class="dot {{ 'g' if r.early_applicant=='yes' else 'u' }}">{{ {'yes':'Yes','no':'No'}.get(r.early_applicant,'Unknown') }}</span></td>
-  <td class="pct">{% if r.skills_ok is none %}<span class="muted" title="Provisional: skills not confirmed yet - capture the job from Naukri">{{ r.match_pct if r.match_pct is not none else '—' }}%?</span>{% else %}{{ r.match_pct if r.match_pct is not none else '—' }}%{% endif %}</td>
+  <td class="pct">{% if r.skills_ok is none %}<span class="muted small" title="Keyskills not checked on Naukri yet – open it with the extension; no match % until then">Not checked</span>{% else %}{{ r.match_pct if r.match_pct is not none else '—' }}%{% endif %}</td>
   <td class="small">{{ {'direct':'Naukri Direct','company':'Company site'}.get(r.app_method,'Not set') }}</td>
   <td><span class="st {{ r.status.split(' ')[0] }}">{{ r.status }}</span></td>
 </tr>

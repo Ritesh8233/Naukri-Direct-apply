@@ -48,8 +48,20 @@ g1, java, ml = rows["261226001111"], rows["261226002222"], rows["261226003333"]
 print("genai:", g1["skills_ok"], g1["exp_ok"], g1["loc_ok"], g1["eligible"], g1["match_pct"])
 print("java :", java["skills_ok"], java["exp_ok"], java["eligible"], java["match_pct"])
 print("ml   :", ml["skills_ok"], ml["exp_ok"], ml["loc_ok"], ml["eligible"], ml["early_applicant"], ml["match_pct"])
-assert g1["eligible"] == 1 and java["eligible"] == 0 and ml["eligible"] == 1 and ml["loc_ok"] == 0
-assert ml["early_applicant"] == "yes"
+# Rule: a Naukri job is never eligible (and shows no high %) until Naukri's own Keyskills tick is read.
+assert g1["eligible"] == 0 and g1["skills_ok"] is None and g1["match_pct"] <= 40 and ml["eligible"] == 0
+assert java["eligible"] == 0 and ml["loc_ok"] == 0 and ml["early_applicant"] == "yes"
+# ...then the user opens them on Naukri; Naukri shows Keyskills ✓ + Work Experience ✓ -> eligible
+for jid_ in (g1["id"], ml["id"], java["id"]):
+    ok = 0 if jid_ == java["id"] else 1
+    con.execute("UPDATE jobs SET nk_keyskills=?, nk_experience=?, nk_score_html='<div>Job match score</div>' WHERE id=?",
+                (ok, ok, jid_))
+    jobs.rescore(con, jid_)
+con.commit()
+rows = {r["naukri_job_id"]: r for r in con.execute("SELECT * FROM jobs")}
+g1, java, ml = rows["261226001111"], rows["261226002222"], rows["261226003333"]
+assert g1["eligible"] == 1 and java["eligible"] == 0 and ml["eligible"] == 1 and java["match_pct"] <= 40
+print("after Naukri ticks: genai", g1["match_pct"], "ml", ml["match_pct"], "java", java["match_pct"])
 print("stats:", stats)
 
 p = prof.load()
