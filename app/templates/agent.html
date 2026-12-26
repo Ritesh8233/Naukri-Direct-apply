@@ -1,0 +1,55 @@
+{% extends "base.html" %}{% block title %}Control center{% endblock %}
+{% block body %}
+<h2 style="font-size:20px">Automation control center</h2>
+<p class="small">The agent analyses jobs, prepares interview notes and (if you switch it on) links employer e-mails.
+It never approves, submits or marks anything Applied – those steps stay with you.</p>
+
+<div class="grid2">
+<div>
+  <div class="panel"><h3>AI (Claude)</h3>
+    <p>{% if st.enabled %}<span class="chip g">On</span>{% else %}<span class="chip r">Off</span>{% endif %} {{ st.reason }}</p>
+    <p class="small">Model {{ st.model }} · new calls today {{ st.calls_today }}/{{ st.daily_cap }} ·
+      cached answers {{ usage.n }} ({{ usage.i }} input / {{ usage.o }} output tokens in total)</p>
+    <p class="small">Sent to Claude: job text and your approved resume lines only. Never your name, e-mail, phone, salary,
+      passwords or cookies (e-mails and phone numbers are stripped before sending).</p>
+    <form method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="action" value="switches">
+      <label><input type="checkbox" name="ai_enabled" value="1" {{ 'checked' if st.switch }}> Use AI when a key is present</label><br>
+      <label><input type="checkbox" name="paused" value="1" {{ 'checked' if paused }}> Pause the agent (daily run does nothing)</label><br>
+      <label><input type="checkbox" name="email_responses" value="1" {{ 'checked' if email_on }}> Look for employer replies in Gmail (subjects only; you confirm each)</label><br>
+      <label>Daily cap of new AI calls <input type="text" name="daily_cap" value="{{ st.daily_cap }}" style="width:70px"></label>
+      <p><button class="btn p">Save</button></p>
+    </form>
+    <form method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn" name="action" value="run">Run agent now</button></form>
+  </div>
+
+  <div class="panel"><h3>Needs you</h3>
+    {% if not need %}<p class="small">Nothing waiting.</p>{% endif %}
+    {% for t in need %}
+      <div class="small" style="margin-bottom:8px">{{ t.result }}
+        <form method="post" style="display:inline"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="task" value="{{ t.id }}">
+          <button class="btn" name="action" value="accept">Confirm</button> <button class="btn" name="action" value="dismiss">Not this job</button></form>
+        {% if t.job_id %}<a href="/job/{{ t.job_id }}">open job</a>{% endif %}</div>
+    {% endfor %}
+  </div>
+
+  <div class="panel"><h3>Pipeline (✓✓ jobs)</h3>
+    <table class="small">{% for s, n in pipeline %}<tr><td>{{ s }}</td><td>{{ LABELS.get(s, '') }}</td><td><b>{{ n }}</b></td></tr>{% endfor %}</table>
+  </div>
+</div>
+
+<div>
+  <div class="panel"><h3>Recent runs</h3>
+    <table class="small">{% for r in runs %}<tr><td>{{ r.started|ist }}</td><td>{{ r.trigger }}</td><td>{{ r.stats_json or 'running' }}</td>
+      <td>{% if r.errors %}<span class="chip r">errors</span>{% endif %}</td></tr>{% endfor %}</table>
+  </div>
+  <div class="panel"><h3>Recent tasks</h3>
+    <table class="small">{% for t in tasks %}<tr><td>{{ t.created_at|ist }}</td><td>{{ t.kind }}</td>
+      <td>{% if t.job_id %}<a href="/job/{{ t.job_id }}">{{ t.title }} – {{ t.company }}</a>{% endif %}</td>
+      <td>{{ t.state }}</td><td>{{ t.result or t.error or '' }}</td></tr>{% endfor %}</table>
+  </div>
+  <div class="panel"><h3>Skill evidence (from your approved resume)</h3>
+    <table class="small">{% for s in skills %}<tr><td>{{ s.skill }}</td><td>{{ s.level }}</td><td>{{ '%.1f'|format(s.months/12) }} yrs</td></tr>{% endfor %}</table>
+  </div>
+</div>
+</div>
+{% endblock %}

@@ -139,11 +139,21 @@ def build(con, p, job, analysis, primary_version):
     folder.mkdir(parents=True, exist_ok=True)
     a = folder / f"{stem}_{date}{suffix}.pdf"
     b = folder / f"{safe(job['company'])}_{stem}_{date}{suffix}.pdf"
+    from . import resume_qa
+    qa = resume_qa.check(p, t, (a.name, b.name))
+    if qa["state"] != "pass":  # never write a resume whose facts differ from the Primary Resume
+        db.log(con, "resume:qa_failed", job["id"], qa)
+        raise ValueError("Resume QA failed: " + "; ".join(qa["problems"]))
     html_to_pdf(render_html(t), a)
     shutil.copyfile(a, b)  # byte-identical, so content is guaranteed identical
     import json
-    con.execute("INSERT INTO gen_resumes(job_id,file_a,file_b,primary_version,changes_json,created_at) "
-                "VALUES(?,?,?,?,?,?)", (job["id"], str(a), str(b), primary_version,
-                                        json.dumps(changes, ensure_ascii=False), db.now()))
-    db.log(con, "resume:generated", job["id"], {"a": a.name, "b": b.name})
+    cur = con.execute("INSERT INTO gen_resumes(job_id,file_a,file_b,primary_version,changes_json,created_at) "
+                      "VALUES(?,?,?,?,?,?)", (job["id"], str(a), str(b), primary_version,
+                                              json.dumps(changes, ensure_ascii=False), db.now()))
+    ver = con.execute("SELECT COUNT(*) FROM resume_versions WHERE job_id=?", (job["id"],)).fetchone()[0] + 1
+    con.execute("INSERT INTO resume_versions(job_id,gen_resume_id,version,file_a,file_b,primary_version,qa_state,"
+                "qa_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (job["id"], cur.lastrowid, ver, str(a), str(b), primary_version, qa["state"],
+                 json.dumps(qa, ensure_ascii=False), db.now()))
+    db.log(con, "resume:generated", job["id"], {"a": a.name, "b": b.name, "version": ver, "qa": qa["state"]})
     return a, b, changes
