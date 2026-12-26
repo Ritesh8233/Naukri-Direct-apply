@@ -15,7 +15,7 @@ from urllib.parse import quote
 from flask import (Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for)
 from werkzeug.security import check_password_hash
 
-from . import allocate, companies, config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf, screening
+from . import allocate, companies, config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf, screening, workflow
 
 app = Flask(__name__)
 _sec = config.secrets()
@@ -23,8 +23,7 @@ app.secret_key = _sec.get("FLASK_SECRET") or pysecrets.token_hex(32)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=dt.timedelta(days=14), MAX_CONTENT_LENGTH=12 * 1024 * 1024)
 
-STATUSES = ["Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied",
-            "Failed", "Rejected", "Expired", "Duplicate Skipped"]
+STATUSES = workflow.STATES
 # Every dashboard tab shows ONLY jobs where Naukri itself showed ✓ Keyskills AND ✓ Work Experience.
 # Jobs still to check, ✗ jobs, expired and duplicates are never listed (only the "to check" count is shown).
 GREEN = "verify_state='verified' AND nk_keyskills=1 AND nk_experience=1"
@@ -299,12 +298,12 @@ def bulk():
                 db.set_status(g.con, jid, "Shortlisted" if r["eligible"] else "Discovered")
             done += 1
         elif action == "prepare":
-            if r["status"] in db.TERMINAL:
+            if r["status"] in db.TERMINAL + workflow.APPLIED_LIKE + ("Closed", "Expired"):
                 continue
             prepare(jid)
             done += 1
         elif action == "reject":
-            if r["status"] != "Applied":
+            if r["status"] not in workflow.APPLIED_LIKE + ("Closed",):
                 db.set_status(g.con, jid, "Rejected", "bulk")
                 done += 1
     flash(f"{action.title()}: {done} job(s) updated.")
@@ -322,9 +321,16 @@ def job(jid):
     appl = g.con.execute("SELECT * FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
     events = g.con.execute("SELECT * FROM events WHERE job_id=? ORDER BY id DESC LIMIT 40", (jid,)).fetchall()
     dup = job_or_404(r["duplicate_of"]) if r["duplicate_of"] else None
+    from . import interview_prep, jd_intel
+    versions = g.con.execute("SELECT * FROM resume_versions WHERE job_id=? ORDER BY version DESC", (jid,)).fetchall()
+    timeline = g.con.execute("SELECT * FROM application_events WHERE job_id=? ORDER BY id", (jid,)).fetchall()
+    emails = g.con.execute("SELECT * FROM email_links WHERE job_id=? ORDER BY ts DESC", (jid,)).fetchall()
     return render_template("job.html", j=r, a=analysis, qs=qs, res=res, appl=appl, events=events, dup=dup,
                            blockers=approval_blockers(r), primary=current_primary(),
-                           changes=json.loads(res["changes_json"]) if res else [])
+                           changes=json.loads(res["changes_json"]) if res else [],
+                           wa=jd_intel.get(g.con, jid), prep=interview_prep.get(g.con, jid), versions=versions,
+                           timeline=timeline, emails=emails, LABELS=workflow.LABELS,
+                           APPLIED_LIKE=workflow.APPLIED_LIKE)
 
 
 @app.route("/job/<int:jid>/edit", methods=["POST"])
@@ -442,7 +448,7 @@ def job_answers(jid):
 
 def approval_blockers(r):
     b = []
-    if r["status"] in ("Applied", "Rejected", "Duplicate Skipped"):
+    if r["status"] in ("Applied", "Interview", "Offer", "Closed", "Expired", "Rejected", "Duplicate Skipped"):
         b.append(f"Job is {r['status']}.")
     # Rule: a Naukri job can be approved only after Naukri itself confirmed ✓ Keyskills and ✓ Work Experience.
     if "naukri.com/job-listings-" in (r["url"] or ""):
@@ -997,3 +1003,77 @@ def settings():
 def audit():
     rows = g.con.execute("SELECT * FROM events ORDER BY id DESC LIMIT 300").fetchall()
     return render_template("audit.html", rows=rows)
+
+
+@app.errorhandler(db.WorkflowError)
+def _workflow_error(e):
+    """A state change broke a workflow rule (e.g. Applied without confirmation): undo and explain."""
+    con = g.get("con")
+    if con:
+        con.rollback()
+    flash("Not changed: " + str(e))
+    return redirect(request.referrer or "/")
+
+
+# ---------------- AI Career Agent: Control center ----------------
+@app.route("/agent", methods=["GET", "POST"])
+def agent_center():
+    from . import agent, ai
+    if request.method == "POST":
+        f = request.form
+        act = f.get("action")
+        if act == "switches":
+            db.set_setting(g.con, "ai:enabled", f.get("ai_enabled") == "1")
+            db.set_setting(g.con, "agent:paused", f.get("paused") == "1")
+            db.set_setting(g.con, "email:responses", f.get("email_responses") == "1")
+            cap = f.get("daily_cap", "")
+            if cap.isdigit():
+                db.set_setting(g.con, "ai:daily_cap", max(0, min(500, int(cap))))
+            db.log(g.con, "agent:switches", None, {k: f.get(k) for k in ("ai_enabled", "paused", "email_responses", "daily_cap")})
+            flash("Saved.")
+        elif act == "run":
+            res = agent.safe_run(g.con, "manual")
+            flash("Agent run: " + ("paused" if res.get("paused") else
+                                   f"{res.get('analysed', 0)} analysed, {res.get('prep', 0)} interview preps, "
+                                   f"{res.get('emails', 0)} e-mails linked" + (f", {len(res['errors'])} error(s)" if res.get("errors") else "")))
+        elif act in ("accept", "dismiss") and f.get("task", "").isdigit():
+            flash(agent.resolve(g.con, int(f["task"]), act == "accept"))
+        return redirect(url_for("agent_center"))
+    st = ai.status(g.con)
+    runs = g.con.execute("SELECT * FROM agent_runs ORDER BY id DESC LIMIT 10").fetchall()
+    need = g.con.execute("SELECT t.*, j.title, j.company FROM agent_tasks t LEFT JOIN jobs j ON j.id=t.job_id "
+                         "WHERE t.state='needs_user' ORDER BY t.id DESC").fetchall()
+    tasks = g.con.execute("SELECT t.*, j.title, j.company FROM agent_tasks t LEFT JOIN jobs j ON j.id=t.job_id "
+                          "WHERE t.state!='needs_user' ORDER BY t.id DESC LIMIT 40").fetchall()
+    usage = g.con.execute("SELECT COUNT(*) n, COALESCE(SUM(input_tokens),0) i, COALESCE(SUM(output_tokens),0) o "
+                          "FROM ai_cache").fetchone()
+    pipeline = [(s, g.con.execute("SELECT COUNT(*) FROM jobs WHERE status=? AND " + GREEN, (s,)).fetchone()[0])
+                for s in workflow.PIPELINE if s not in ("Discovered",)]
+    skills = g.con.execute("SELECT * FROM skill_evidence ORDER BY level, months DESC, skill").fetchall()
+    return render_template("agent.html", st=st, runs=runs, need=need, tasks=tasks, usage=usage, pipeline=pipeline,
+                           skills=skills, paused=db.get_setting(g.con, "agent:paused", False),
+                           email_on=db.get_setting(g.con, "email:responses", False), LABELS=workflow.LABELS)
+
+
+@app.route("/job/<int:jid>/agent", methods=["POST"])
+def job_agent(jid):
+    """Per-job agent actions: (re)analyse with the weighted score, build interview prep, move to Interview/Offer/Closed."""
+    from . import interview_prep, jd_intel
+    r = job_or_404(jid)
+    act = request.form.get("action")
+    p = prof.load()
+    if act == "analyse":
+        an = jd_intel.analyse(g.con, p, r)
+        flash(f"Weighted match {an['score']}/100" + (" (AI-assisted)" if an["ai_used"] else " (rule-based)") + ".")
+    elif act == "prep":
+        c = interview_prep.build(g.con, p, r)
+        flash(f"Interview prep ready: {len(c['talking_points'])} talking points"
+              + (f", {len(c['questions'])} likely questions." if c["ai_used"] else "."))
+    elif act in ("Interview", "Offer", "Closed"):
+        note = request.form.get("note", "").strip()
+        if len(note) < 3:
+            flash("Write what you received (e.g. 'Interview call from HR on 2 Jan').")
+        else:
+            db.set_status(g.con, jid, act, note)
+            flash(f"Moved to {act}.")
+    return redirect(url_for("job", jid=jid))

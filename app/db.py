@@ -156,6 +156,7 @@ def connect():
         if col.split()[0] not in have:  # Naukri's own job-match ticks: 1 = ✓, 0 = ✗, NULL = not captured
             con.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
     con.executescript(COMPANY_SCHEMA)
+    con.executescript(AGENT_SCHEMA)
     return con
 
 
@@ -170,6 +171,82 @@ CREATE TABLE IF NOT EXISTS companies (
 );
 CREATE INDEX IF NOT EXISTS ix_jobs_group ON jobs(target_group);
 CREATE INDEX IF NOT EXISTS ix_jobs_cnorm ON jobs(company_norm);
+"""
+
+
+# AI Career Agent upgrade: new tables only (additive; nothing existing is altered or dropped).
+AGENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS ai_cache (
+    key TEXT PRIMARY KEY,          -- sha256(task|model|effort|system|prompt|schema)
+    task TEXT, model TEXT, created_at TEXT,
+    input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+    response_json TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id INTEGER PRIMARY KEY,
+    started TEXT, finished TEXT,
+    trigger TEXT,                  -- daily | manual
+    stats_json TEXT, errors TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER,
+    kind TEXT NOT NULL,            -- analyse | screening | resume | interview_prep | link_email
+    job_id INTEGER,
+    state TEXT NOT NULL DEFAULT 'queued',  -- queued | done | failed | skipped | needs_user
+    result TEXT, error TEXT,
+    attempts INTEGER DEFAULT 0,
+    created_at TEXT, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_tasks_state ON agent_tasks(state);
+CREATE TABLE IF NOT EXISTS job_analysis (
+    job_id INTEGER PRIMARY KEY,
+    score INTEGER,                 -- weighted 0-100 (30/20/20/10/10/5/5)
+    breakdown_json TEXT,
+    ai_used INTEGER DEFAULT 0,
+    jd_hash TEXT,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS skill_evidence (
+    skill TEXT PRIMARY KEY,
+    level TEXT,                    -- verified | partial
+    months INTEGER,
+    sources_json TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS resume_versions (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER,
+    gen_resume_id INTEGER,
+    version INTEGER,
+    file_a TEXT, file_b TEXT,
+    primary_version INTEGER,
+    qa_state TEXT,                 -- pass | fail
+    qa_json TEXT,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS application_events (
+    id INTEGER PRIMARY KEY,
+    job_id INTEGER NOT NULL,
+    from_state TEXT, to_state TEXT,
+    note TEXT,
+    ts TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_appev_job ON application_events(job_id);
+CREATE TABLE IF NOT EXISTS email_links (
+    message_id TEXT,
+    job_id INTEGER,
+    kind TEXT,                     -- interview | rejection | assessment | recruiter
+    subject TEXT,
+    ts TEXT,
+    PRIMARY KEY (message_id, job_id)
+);
+CREATE TABLE IF NOT EXISTS interview_prep (
+    job_id INTEGER PRIMARY KEY,
+    content_json TEXT,
+    ai_used INTEGER DEFAULT 0,
+    created_at TEXT
+);
 """
 
 
@@ -196,6 +273,21 @@ def set_setting(con, key, value):
                 (key, json.dumps(value, ensure_ascii=False)))
 
 
+class WorkflowError(ValueError):
+    pass
+
+
 def set_status(con, job_id, status, detail=None):
+    """Single choke point for every job state change. Rules from workflow.py are enforced here."""
+    from . import workflow
+    r = con.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+    old = r["status"] if r else None
+    problem = workflow.check(old, status, detail)
+    if problem:
+        raise WorkflowError(problem)
     con.execute("UPDATE jobs SET status=?, updated_at=? WHERE id=?", (status, now(), job_id))
     log(con, "status:" + status, job_id, detail)
+    if old != status:
+        note = detail if isinstance(detail, str) or detail is None else json.dumps(detail, ensure_ascii=False)
+        con.execute("INSERT INTO application_events(job_id,from_state,to_state,note,ts) VALUES(?,?,?,?,?)",
+                    (job_id, old, status, (note or "")[:500], now()))

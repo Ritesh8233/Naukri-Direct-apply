@@ -7,7 +7,7 @@ import sys
 import traceback
 from email.mime.text import MIMEText
 
-from . import allocate, companies, config, db, ingest_email, jobs, profile as prof
+from . import agent, allocate, companies, config, db, ingest_email, jobs, profile as prof
 
 TARGET = 80  # eligible jobs kept on "Eligible jobs" (same daily total as the three groups)
 
@@ -42,11 +42,13 @@ def run(send_email=True):
         jobs.rescore(con, r["id"], p)
     con.commit()
 
-    # 2b. Companies + the daily 80-job lists (30 Foreign MNC / 30 Indian MNC / 20 established)
+    # 2b. Companies + the strict sections (30 Foreign MNC + 20 Indian MNC companies, Naukri ✓✓ only)
     companies.seed(con)
     companies.sync_jobs(con)
     stats["allocation"] = allocate.allocate(con)
     con.commit()
+    # 2c. Agent: skill evidence, weighted JD analysis, interview prep, opt-in e-mail linking (never applies)
+    stats["agent"] = agent.safe_run(con, "daily")
 
     # 3. Shortlist: Past 3 Days first; Past 7 Days only to top up to 50. Never relax the criteria.
     open_q = "SELECT id FROM jobs WHERE eligible=1 AND bucket=? AND status IN ('Discovered','Shortlisted') " \

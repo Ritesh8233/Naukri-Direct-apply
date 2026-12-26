@@ -91,6 +91,9 @@ def _age(r):
     return 99 if a is None else a
 
 
+GREEN_SQL = "verify_state='verified' AND nk_keyskills=1 AND nk_experience=1"
+
+
 def is_green(r):
     return r["verify_state"] == "verified" and r["nk_keyskills"] == 1 and r["nk_experience"] == 1
 
