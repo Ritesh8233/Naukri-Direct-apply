@@ -694,6 +694,8 @@ def api_capture():
     # Record this reading attempt. Both decisive ticks read -> verified; otherwise NOT VERIFIED (unreadable),
     # which is never shown as "does not match" and leaves the queue so "Next job" moves on.
     verified = r["nk_keyskills"] is not None and r["nk_experience"] is not None
+    prev = g.con.execute("SELECT url FROM jobs WHERE id!=? AND last_attempt_at IS NOT NULL "
+                         "ORDER BY last_attempt_at DESC LIMIT 1", (jid,)).fetchone()  # the job checked just before
     g.con.execute("UPDATE jobs SET verify_attempts=COALESCE(verify_attempts,0)+1, last_attempt_at=?, "
                   "verify_state=CASE WHEN ? THEN 'verified' ELSE 'unreadable' END WHERE id=?",
                   (db.now(), 1 if verified else 0, jid))
@@ -724,7 +726,7 @@ def api_capture():
         "resume_skills": a["skills"].get("resume_ok", a["skills"]["ok"]),
         "job_url": request.host_url.rstrip("/") + url_for("job", jid=jid),
         "next_url": nxt["url"] if nxt else None, "next_title": f'{nxt["title"]} – {nxt["company"]}' if nxt else None,
-        "remaining": remaining,
+        "remaining": remaining, "prev_url": prev["url"] if prev else None,
     }
 
 
