@@ -113,11 +113,12 @@ def build_report(con, stats, errors, n3, n7):
     top = con.execute("SELECT company,title,location,match_pct,bucket FROM jobs WHERE status='Shortlisted' "
                       "ORDER BY match_pct DESC LIMIT 10").fetchall()
     gc = allocate.group_counts(con)
-    lines += ["", "Daily 80-job target (found / verified on Naukri / eligible):"]
-    for k in ("foreign_mnc", "indian_mnc", "established", "total"):
+    lines += ["", "Dashboard (only jobs with Naukri ✓ Keyskills AND ✓ Work Experience):"]
+    for k in ("foreign_mnc", "indian_mnc"):
         x = gc[k]
-        lines.append(f"   {x['label']:<24} {x['discovered']:>3} of {x['target']:<3} found · {x['verified']:>3} verified · "
-                     f"{x['eligible']:>3} eligible")
+        lines.append(f"   {x['label']:<12} {x['companies']:>3} of {x['target']} companies · {x['jobs']:>3} ✓✓ jobs "
+                     f"(posted within {x['window_days']} days) · {x['to_verify']} waiting for the Naukri check"
+                     + (f" · SHORT by {x['shortfall']}" if x["shortfall"] else ""))
     unk = c("SELECT COUNT(DISTINCT j.company_norm) FROM jobs j JOIN companies k ON k.name_norm=j.company_norm "
             "WHERE k.category='unknown' AND j.status IN ('Discovered','Shortlisted','Saved')")
     if unk:

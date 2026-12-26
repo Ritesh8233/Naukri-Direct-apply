@@ -26,14 +26,10 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 STATUSES = ["Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied",
             "Failed", "Rejected", "Duplicate Skipped"]
 VIEWS = {
-    "all80": ("All 80 jobs", "target_group IS NOT NULL"),
-    "g_foreign": ("Foreign MNC", "target_group='foreign_mnc'"),
-    "g_indian": ("Indian MNC", "target_group='indian_mnc'"),
-    "g_est": ("Established companies", "target_group='established'"),
-    "needs_jd": ("Needs verification",
+    "needs_jd": ("Verification queue (hidden)",
                  "status IN ('Discovered','Shortlisted','Saved') AND COALESCE(verify_state,'unverified')!='verified' "
-                 "AND (target_group IS NOT NULL OR bucket IN ('3d','7d'))"),
-    "shortlisted": ("Eligible jobs", "eligible=1 AND status IN ('Shortlisted','Saved','Pending Approval','Approved')"),
+                 "AND target_group IS NOT NULL"),
+    "shortlisted": ("All ✓✓ eligible", "eligible=1 AND status IN ('Shortlisted','Saved','Pending Approval','Approved')"),
     "pending": ("Pending approval", "status='Pending Approval'"),
     "approved": ("Approved – apply now", "status IN ('Approved','Submitting')"),
     "applied": ("Already applied", "status='Applied'"),
@@ -41,14 +37,14 @@ VIEWS = {
     "saved": ("Saved", "saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped')"),
     "failed": ("Failed", "status='Failed'"),
     "ineligible": ("Not matching (Naukri ✗)", "status='Discovered' AND verify_state='verified' AND eligible=0"),
-    "eligible_more": ("Eligible (older / beyond 80)", "status='Discovered' AND eligible=1"),
+    "eligible_more": ("✓✓ at other companies", "eligible=1 AND target_group IS NULL AND status IN ('Discovered','Shortlisted','Saved')"),
     "duplicates": ("Duplicates skipped", "status='Duplicate Skipped'"),
     "all": ("All jobs", "1=1"),
 }
 FILTERS = {  # dashboard filter -> SQL (values are fixed here, never taken from the request)
     "cat": {c: f"company_norm IN (SELECT name_norm FROM companies WHERE category='{c}')" for c in companies.CATEGORIES},
-    "fresh": {"1": "posted_date>=date('now','+330 minutes','-1 day')", "3": "posted_date>=date('now','+330 minutes','-3 day')",
-              "7": "posted_date>=date('now','+330 minutes','-7 day')"},
+    "fresh": {"3": "posted_date>=date('now','+330 minutes','-3 day')",
+              "7": "posted_date>=date('now','+330 minutes','-7 day')", "15": "posted_date>=date('now','+330 minutes','-15 day')"},
     "match": {"match": "verify_state='verified' AND eligible=1", "nomatch": "verify_state='verified' AND eligible=0",
               "unverified": "COALESCE(verify_state,'unverified')!='verified'"},
     "exp": {"3plus": "1=1"},  # applied in Python (needs range parsing)
@@ -184,12 +180,12 @@ def overview():
 @app.route("/")
 def dashboard():
     counts = {k: g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {v[1]}").fetchone()[0] for k, v in VIEWS.items()}
-    default = "all80" if counts["all80"] else ("needs_jd" if counts["needs_jd"] else "shortlisted")
+    default = "sections"
     view = request.args.get("view", default)
-    if view not in VIEWS:
+    if view not in VIEWS and view != "sections":
         view = default
     f = {k: request.args.get(k, "").strip() for k in ("q", "company", "title", "loc", "cat", "fresh", "match", "exp", "status")}
-    where, args = VIEWS[view][1], []
+    where, args = (VIEWS[view][1] if view in VIEWS else "1=0"), []
     if f["q"]:
         where += " AND (company LIKE ? OR title LIKE ? OR location LIKE ? OR naukri_job_id LIKE ?)"
         args += [f"%{f['q']}%"] * 4
@@ -213,24 +209,23 @@ def dashboard():
     cards, last = overview()
     return render_template("dashboard.html", rows=rows, view=view, q=f["q"], f=f, counts=counts, cards=cards, last=last,
                            primary=current_primary(), searches=naukri_searches(), groups=allocate.group_counts(g.con),
+                           sections=[allocate.section_summary(g.con, k) for k in allocate.TARGETS] if view == "sections" else [],
                            cats=cats, CATS=companies.CATEGORIES, STATUSES=STATUSES,
                            unknown_cos=g.con.execute("SELECT COUNT(DISTINCT company_norm) FROM jobs j JOIN companies c "
                                                      "ON c.name_norm=j.company_norm WHERE c.category='unknown' AND "
                                                      "j.status IN ('Discovered','Shortlisted','Saved')").fetchone()[0])
 
 
-SEARCH_KEYWORDS = ["AI Engineer", "Generative AI Engineer", "AI ML Engineer", "Machine Learning Engineer",
-                   "LLM Engineer", "Data Scientist"]
-# What each group asks Naukri for. Company type is NOT put in the link (its URL parameter is not verified);
-# you tick it in Naukri's left-hand "Company type" filter and the extension records which one you ticked.
+SEARCH_KEYWORDS = ["AI ML Engineer", "Generative AI Engineer", "LLM Engineer", "Agentic AI Engineer",
+                   "Machine Learning Engineer", "Data Scientist", "Python Developer", "Data Engineer",
+                   "Computer Vision Engineer", "NLP Engineer", "Data Analyst", "Applied AI Engineer"]
 # Naukri "Company type" codes, confirmed on 26-12-2026 by opening each link and reading which filter
 # Naukri ticked: 213 = Foreign MNC, 211 = Corporate, 62 = Startup, 63 = Others. Indian MNC: code not
 # confirmed yet -> that link has no code; tick "Indian MNC" on the page (the extension records it).
 NAUKRI_COMPANY_TYPE = {"Foreign MNC": "213", "Corporate": "211"}
 SEARCH_PLAN = [
-    ("foreign_mnc", "Foreign MNC", [3]),
-    ("indian_mnc", "Indian MNC", [1, 3, 7]),
-    ("established", "Corporate", [3, 7]),
+    ("foreign_mnc", "Foreign MNC", [3, 7, 15]),
+    ("indian_mnc", "Indian MNC", [3, 7, 15]),
 ]
 
 
@@ -281,7 +276,7 @@ def companies_page():
 def allocate_now():
     s = allocate.allocate(g.con)
     g.con.commit()
-    flash(f"80-job lists recalculated: {s['total']['placed']} of {s['total']['target']} placed.")
+    flash(f"Sections recalculated: {s['total']['companies']} companies / {s['total']['jobs']} ✓✓ jobs shown.")
     return redirect(url_for("dashboard"))
 
 

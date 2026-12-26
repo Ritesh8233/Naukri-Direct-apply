@@ -1,4 +1,4 @@
-"""Regression tests for the 80-a-day upgrade (three company groups, verification states, Next-job queue).
+"""Regression tests for the strict dashboard (two MNC sections, only Naukri ✓✓ jobs, verification states, Next-job queue).
    JOBHUNT_HOME=/tmp/jh-test-up PROFILE_SRC=/opt/job-hunt/data/profile.json python3 -m tests.test_upgrade"""
 import datetime as dt
 import json
@@ -54,89 +54,85 @@ def group(g):
     return [r[0] for r in con.execute("SELECT id FROM jobs WHERE target_group=? ORDER BY group_rank", (g,))]
 
 
-# ---------------- PART 2/3: the three groups ----------------
-print("Groups:")
-reset()
-ids = [mk(f"Foreign{i}", "foreign_mnc", i % 4) for i in range(35)]
-s = allocate.allocate(con)
-assert s["foreign_mnc"]["placed"] == 30, s
-ok("1. 30 Foreign MNC jobs found -> 30 placed (35 available)")
-assert len(group("established")) == 5 and not set(group("foreign_mnc")) & set(group("established"))
-ok("8. a job is in only one group (5 extra Foreign MNC jobs go to Established, not twice)")
+def green(*jids, ks=1, ex=1):
+    for j in jids:
+        con.execute("UPDATE jobs SET verify_state='verified', nk_keyskills=?, nk_experience=? WHERE id=?", (ks, ex, j))
 
-reset()
-for i in range(15):
-    mk(f"Foreign{i}", "foreign_mnc", 1)
-mk("OldForeign", "foreign_mnc", 5)   # older than 3 days -> not in group 1
-s = allocate.allocate(con)
-assert s["foreign_mnc"]["placed"] == 15 and s["total"]["placed"] == 16, s
-ok("2. only 15 Foreign MNC jobs -> 15 shown, not padded to 30 (5-day-old one goes to Established)")
 
-reset()
-for i in range(32):
-    mk(f"Indian{i}", "indian_mnc", 1 if i < 30 else 3)
-s = allocate.allocate(con)
-assert s["indian_mnc"]["placed"] == 30 and s["indian_mnc"]["freshness_days"] == 1, s
-assert all(jobs.age_days(con.execute("SELECT * FROM jobs WHERE id=?", (j,)).fetchone()) <= 1 for j in group("indian_mnc"))
-ok("3. 30 Indian MNC jobs within 1 day -> 30, no older ones used")
+def shown(g):
+    return [r["id"] for r in allocate.section_summary(con, g)["rows"]]
 
-reset()
-for i in range(5):
-    mk(f"IndA{i}", "indian_mnc", 1)
-for i in range(20):
-    mk(f"IndB{i}", "indian_mnc", 2 + i % 2)
-for i in range(5):
-    mk(f"IndC{i}", "indian_mnc", 6)
-s = allocate.allocate(con)
-assert s["indian_mnc"]["placed"] == 25 and s["indian_mnc"]["freshness_days"] == 3, s
-ok("4. Indian MNC widened to 3 days (5 + 20 = 25); 7-day jobs NOT used because 25 >= 10")
 
+# ---------------- strict two sections ----------------
+print("Sections:")
 reset()
-for i in range(3):
-    mk(f"IndA{i}", "indian_mnc", 0)
-for i in range(3):
-    mk(f"IndB{i}", "indian_mnc", 3)
-for i in range(10):
-    mk(f"IndC{i}", "indian_mnc", 6)
-s = allocate.allocate(con)
-assert s["indian_mnc"]["placed"] == 16 and s["indian_mnc"]["freshness_days"] == 7, s
-first = [jobs.age_days(con.execute("SELECT * FROM jobs WHERE id=?", (j,)).fetchone()) for j in group("indian_mnc")]
-assert first == sorted(first), first
-ok("5. fewer than 10 within 3 days -> widened to 7 days, newest first")
-
-reset()
-for i in range(25):
-    mk(f"Est{i}", "est_indian" if i % 2 else "est_foreign", i % 7)
-s = allocate.allocate(con)
-assert s["established"]["placed"] == 20, s
-ages = [jobs.age_days(con.execute("SELECT * FROM jobs WHERE id=?", (j,)).fetchone()) for j in group("established")]
-assert ages == sorted(ages) and max(ages) <= 7
-ok("6. Established companies -> 20, 3-day jobs before 7-day jobs")
-
-reset()
-st = mk("TinyStartup", "startup", 1)
-est = mk("BigCorp", "established", 1)
+ids = [mk(f"Foreign{i}", "foreign_mnc", i % 3) for i in range(35)]
 allocate.allocate(con)
-assert st not in group("established") and est in group("established")
-ok("7. startups excluded; Naukri 'Corporate' accepted as established")
+assert shown("foreign_mnc") == [], "nothing is displayed before Naukri verification"
+s = allocate.section_summary(con, "foreign_mnc")
+assert s["to_verify"] == 35 and s["shortfall"] == 30
+ok("1. unverified jobs are never displayed (35 waiting, shortfall 30 reported)")
+green(*ids)
+s = allocate.section_summary(con, "foreign_mnc")
+assert s["companies"] == 35 and s["shortfall"] == 0 and s["window_days"] == 3
+ok("2. ✓✓ jobs displayed; 35 companies within 3 days -> target 30 met, no widening")
 
 reset()
-lo = mk("Foreign1", "foreign_mnc", 1, exp="0-2 Yrs")
-hi = mk("Foreign2", "foreign_mnc", 1, exp="3-8 Yrs")
-mid = mk("Foreign3", "foreign_mnc", 1, exp="2-7 Yrs")
-senior = mk("Foreign4", "foreign_mnc", 1, exp="8-12 Yrs")
+a = mk("ForA", "foreign_mnc", 1); b = mk("ForB", "foreign_mnc", 1); c_ = mk("ForC", "foreign_mnc", 1); d = mk("ForD", "foreign_mnc", 1)
+green(a); green(b, ks=0); green(c_, ex=0)
+con.execute("UPDATE jobs SET verify_state='unreadable' WHERE id=?", (d,))
 allocate.allocate(con)
-g1 = group("foreign_mnc")
-assert lo not in g1 and senior not in g1
-ok("9. experience below 3 years excluded (0-2 Yrs; also 8-12 Yrs which is above your 3.4 yrs)")
-assert hi in g1 and mid in g1
-ok("10. 3+ years accepted (3-8 Yrs, 2-7 Yrs)")
+assert shown("foreign_mnc") == [a]
+ok("3. ✗ Keyskills, ✗ Work Exp and unreadable jobs hidden; only ✓✓ shown")
 
 reset()
-unk = mk("Mystery Pvt Ltd", None, 1)
+j3 = [mk(f"F3_{i}", "foreign_mnc", 2) for i in range(5)]
+j7 = [mk(f"F7_{i}", "foreign_mnc", 6) for i in range(5)]
+j15 = [mk(f"F15_{i}", "foreign_mnc", 12) for i in range(5)]
+j20 = mk("F20", "foreign_mnc", 20)
+allocate.allocate(con); green(*j3, *j7, *j15, j20)
+s = allocate.section_summary(con, "foreign_mnc")
+assert s["window_days"] == 15 and s["companies"] == 15 and s["shortfall"] == 15 and j20 not in shown("foreign_mnc")
+ok("4. short of 30 -> widened 3 -> 7 -> 15 days, never beyond; shortfall 15 reported (not padded)")
+
+reset()
+ind = [mk(f"Ind{i}", "indian_mnc", 1) for i in range(22)] + [mk("IndOld", "indian_mnc", 6)]
+allocate.allocate(con); green(*ind)
+s = allocate.section_summary(con, "indian_mnc")
+assert s["window_days"] == 3 and s["companies"] == 22 and s["shortfall"] == 0 and ind[-1] not in shown("indian_mnc")
+ok("5. Indian MNC target 20 met within 3 days -> 7-day job not used")
+
+reset()
+x1 = mk("Same Co", "indian_mnc", 1, title="Data Scientist"); x2 = mk("Same Co", "indian_mnc", 1, title="ML Engineer")
+allocate.allocate(con); green(x1, x2)
+assert allocate.section_summary(con, "indian_mnc")["companies"] == 1
+ok("6. targets count DIFFERENT companies (2 jobs at one company = 1)")
+
+reset()
+st = mk("TinyStartup", "startup", 1); est = mk("BigCorp", "established", 1); unk = mk("Mystery Pvt Ltd", None, 1)
 allocate.allocate(con)
-assert companies.category_of(con, "Mystery Pvt Ltd") == "unknown" and unk not in sum((group(g) for g in allocate.TARGETS), [])
-ok("11. unknown company is not placed and not guessed as MNC")
+assert not con.execute("SELECT COUNT(*) FROM jobs WHERE target_group IS NOT NULL").fetchone()[0]
+assert companies.category_of(con, "Mystery Pvt Ltd") == "unknown"
+ok("7. startups, other corporates and unknown companies are not in the two sections (never guessed)")
+
+reset()
+E = {e: mk(f"Exp{i}", "foreign_mnc", 1, exp=e) for i, e in enumerate(
+    ["3-8 Yrs", "2-7 Yrs", "2-5 Yrs", "3-7 Yrs", "0-2 Yrs", "5-10 Yrs", "6-9 Yrs", "8-12 Yrs"])}
+allocate.allocate(con)
+g1 = set(group("foreign_mnc"))
+assert all(E[e] in g1 for e in ("3-8 Yrs", "2-7 Yrs", "2-5 Yrs", "3-7 Yrs"))
+ok("8. experience 3-8 / 2-7 / 2-5 / 3-7 accepted")
+assert not g1 & {E[e] for e in ("0-2 Yrs", "5-10 Yrs", "6-9 Yrs", "8-12 Yrs")}
+ok("9. experience 0-2 and 5+ years excluded")
+
+reset()
+s1 = mk("ForS1", "foreign_mnc", 1, title="Senior Data Scientist", exp="3-6 Yrs")
+s2 = mk("ForS2", "foreign_mnc", 1, title="Lead ML Engineer", exp="4-8 Yrs")
+s3 = mk("ForS3", "foreign_mnc", 1, title="AI Architect", exp="")
+allocate.allocate(con)
+g1 = set(group("foreign_mnc"))
+assert s1 in g1 and s2 not in g1 and s3 not in g1
+ok("10. senior/lead/architect titles only when experience fits (Senior 3-6 yes, Lead 4-8 no)")
 
 reset()
 a = mk("Foreign1", "foreign_mnc", 1)
@@ -144,9 +140,10 @@ r_ = mk("Foreign2", "foreign_mnc", 1)
 dup = mk("Foreign1", "foreign_mnc", 1, title=con.execute("SELECT title FROM jobs WHERE id=?", (a,)).fetchone()[0])
 jobs.mark_applied_external(con, dict(con.execute("SELECT * FROM jobs WHERE id=?", (a,)).fetchone()), "test")
 db.set_status(con, r_, "Rejected", "test")
+green(a, r_)
 allocate.allocate(con)
 placed = sum((group(g) for g in allocate.TARGETS), [])
-assert a not in placed
+assert a not in placed and a not in shown("foreign_mnc")
 ok("12. already applied jobs excluded")
 assert r_ not in placed
 ok("13. previously rejected jobs excluded")
@@ -204,7 +201,7 @@ ok("16/18. missing match score -> NOT VERIFIED (not 'no match'); queue moves on,
 res = capture(q[2], TK(0, 1))
 assert res["verdict"] == "no_match" and not res["eligible"]
 assert q[2] not in group("foreign_mnc")
-ok("14/15 (server). ✓/✗ from the extension honoured; confirmed mismatch leaves the 80 list")
+ok("14/15 (server). ✓/✗ from the extension honoured; confirmed mismatch leaves the section")
 res = capture(q[0], "{}", score="")
 row = con.execute("SELECT * FROM jobs WHERE id=?", (q[0],)).fetchone()
 assert row["nk_keyskills"] == 1 and row["verify_state"] == "verified"
@@ -234,21 +231,25 @@ r = api.post("/api/capture_list", headers=H, json={"page_url": "https://www.nauk
 assert r.get("tagged") == 1 and companies.category_of(con, "Acme Analytics") == "foreign_mnc", r
 ok("company type read from Naukri's own 'Foreign MNC' chip on the card (no filter needed)")
 
-# 19. dashboard counts = database
+# 19. dashboard = database
+green(q[0])
+allocate.allocate(con)
 c = web.app.test_client()
 with c.session_transaction() as s_:
     s_["ok"], s_["csrf"] = True, "t"
 html = c.get("/").data.decode()
 gc = allocate.group_counts(con)
-db_total = con.execute("SELECT COUNT(*) FROM jobs WHERE target_group IS NOT NULL").fetchone()[0]
-assert gc["total"]["discovered"] == db_total and "TOTAL DAILY JOB TARGET: 80" in html
-assert f"{gc['foreign_mnc']['discovered']} <small" in html
-for v in ("all80", "g_foreign", "g_indian", "g_est", "needs_jd", "shortlisted", "applied", "rejected"):
-    assert c.get(f"/?view={v}&cat=foreign_mnc&fresh=3&match=unverified&exp=3plus").status_code == 200
+assert "Section A · Foreign MNC" in html and "Section B · Indian MNC" in html
+assert f"{gc['foreign_mnc']['companies']} <small" in html and "/ 30 companies" in html and "/ 20 companies" in html
+fa = con.execute("SELECT * FROM jobs WHERE id=?", (q[0],)).fetchone()
+nm = con.execute("SELECT * FROM jobs WHERE id=?", (q[2],)).fetchone()
+assert fa["title"] in html and nm["title"] not in html, "only ✓✓ jobs are displayed"
+for v in ("sections", "needs_jd", "shortlisted", "eligible_more", "applied", "rejected", "ineligible", "all"):
+    assert c.get(f"/?view={v}&cat=foreign_mnc&fresh=15&match=unverified&exp=3plus").status_code == 200, v
 assert c.get("/companies?show=all").status_code == 200
 key = companies.normalize("NewCo1 Labs")
 c.post("/companies?show=all", data={"_csrf": "t", f"cat:{key}": "startup"})
 assert companies.category_of(con, "NewCo1 Labs") == "startup"
-ok("19. dashboard counts match the database; all tabs/filters render; manual classification saved")
+ok("19. dashboard shows Section A/B with company counts; only ✓✓ jobs listed; tabs/filters render; manual classification saved")
 
 print(f"UPGRADE TESTS OK ({len(PASSED)} checks)")

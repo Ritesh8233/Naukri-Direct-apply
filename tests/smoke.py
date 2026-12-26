@@ -264,6 +264,8 @@ cards = [
      "text": "Lead ML Engineer\nBig Co\n8-12 Yrs\nMumbai\n1 Day Ago"},
     {"url": TJ, "title": "AI Engineer", "text": "AI Engineer\nTalent Join\n0-5 Yrs\nRemote\n2 Days Ago"},
 ]
+from app import companies as _co  # noqa: E402
+_co.upsert(con2, "Acme AI", "foreign_mnc", "manual"); con2.commit()
 r = api.post("/api/capture_list", headers={"X-Capture-Key": "ck"}, json={"page_url": "https://www.naukri.com/ai-engineer-jobs?jobAge=3", "cards": cards})
 res = r.get_json()
 print("capture_list:", res)

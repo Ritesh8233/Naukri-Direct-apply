@@ -212,7 +212,7 @@
       banner(`<b>Career Manager</b> saved ${cards.length} cards: <b>${res.new} new</b>, ${res.known} known, ` +
         `${res.already_applied} already applied (skipped), ${res.below_3_years + res.exp_mismatch} experience not 3+ yrs` +
         (res.too_old ? `, ${res.too_old} older than 7 days` : "") + `. ${t}${fresh}` +
-        `<span style="opacity:.75">Today's 80: ${res.allocation ? res.allocation.total.placed : "?"} placed.</span><span style="margin-left:auto"></span>` +
+        `<span style="opacity:.75">Dashboard: ${res.allocation ? res.allocation.total.companies + " companies / " + res.allocation.total.jobs + " ✓✓ jobs" : "?"}.</span><span style="margin-left:auto"></span>` +
         (res.next_url ? btn(`Verify jobs on Naukri → (${res.remaining})`, res.next_url, true) : "<b>All jobs verified ✓</b>") +
         `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, "info");
     });
