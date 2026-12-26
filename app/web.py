@@ -470,11 +470,39 @@ def add():
             g.con.execute("DELETE FROM settings WHERE key=?", ("capture:" + f["capture_id"],))
         return redirect(url_for("job", jid=jid))
     job = {}
+    candidates = []
     cid = request.args.get("capture")
     if cid:
         job = db.get_setting(g.con, "capture:" + cid, {}) or {}
         job["capture_id"] = cid
-    return render_template("add.html", job=job)
+        if job.get("jd_source") == "company-site":
+            # A company careers page: offer to attach its JD to the Naukri job it belongs to.
+            host = (jobsmod.urlsplit(job.get("url", "")).netloc or "").lower().replace("www.", "")
+            candidates = g.con.execute(
+                "SELECT id, title, company, status, company_apply_url FROM jobs WHERE app_method='company' "
+                "AND status NOT IN ('Applied','Rejected','Duplicate Skipped') ORDER BY "
+                "CASE WHEN lower(company_apply_url) LIKE ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 25",
+                (f"%{host}%",)).fetchall() if host else []
+    return render_template("add.html", job=job, candidates=candidates)
+
+
+@app.route("/job/<int:jid>/attach", methods=["POST"])
+def job_attach(jid):
+    """Use the JD captured from the company's own careers page for this job (Module 9)."""
+    r = job_or_404(jid)
+    cap = db.get_setting(g.con, "capture:" + request.form.get("capture_id", ""), None)
+    if not cap or not cap.get("jd"):
+        flash("That capture has expired – click the bookmark on the company page again.")
+        return redirect(url_for("job", jid=jid))
+    g.con.execute("UPDATE jobs SET jd=?, jd_source='company-site', company_apply_url=?, app_method='company', "
+                  "updated_at=? WHERE id=?", (cap["jd"], cap.get("url") or r["company_apply_url"], db.now(), jid))
+    g.con.execute("DELETE FROM settings WHERE key=?", ("capture:" + request.form["capture_id"],))
+    db.log(g.con, "jd:company-site", jid, cap.get("url"))
+    jobsmod.rescore(g.con, jid)
+    if r["status"] == "Approved":
+        db.set_status(g.con, jid, "Pending Approval", "JD replaced by company-site JD after approval")
+    flash("Company-site JD attached. Regenerate the customised resume so it uses this JD.")
+    return redirect(url_for("job", jid=jid) + "#resume")
 
 
 @app.route("/capture", methods=["POST"])
@@ -486,8 +514,12 @@ def capture():
     url = request.form.get("url", "")[:600]
     job = jobsmod.parse_capture(url, request.form.get("h1", "")[:300], request.form.get("text", "")[:60000],
                                 request.form.get("score", "")[:8000], request.form.get("ticks", "")[:6000])
+    apply_href = request.form.get("apply_href", "")[:1000]
+    if apply_href.startswith("http"):  # where Naukri's "Apply on company site" button leads
+        job["company_apply_url"] = apply_href
+        job["app_method"] = "company"
     if "naukri.com" not in url:
-        job.update({"jd_source": "company-site", "source": "capture"})
+        job.update({"jd_source": "company-site", "source": "capture", "company_apply_url": url, "app_method": "company"})
     cid = pysecrets.token_hex(8)
     db.set_setting(g.con, "capture:" + cid, job)
     g.con.commit()

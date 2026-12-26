@@ -180,5 +180,31 @@ assert row["nk_keyskills"] == 0 and row["skills_ok"] == 0 and row["eligible"] ==
 assert c.get(f"/job/{row['id']}").status_code == 200 and "Naukri" in c.get(f"/job/{row['id']}").data.decode()
 assert c.get("/settings").status_code == 200
 
+# ---- "Apply on company site" job, then the company's own careers page (Module 9) ----
+Q_URL = "https://www.naukri.com/job-listings-data-scientist-quest-global-engineering-services-private-limited-mumbai-3-to-5-years-211226503499"
+r = c.post("/capture", data={"k": "ck", "url": Q_URL, "h1": "Data Scientist", "apply_href": "https://careers.quest-global.com/job/12345",
+                              "text": "Data Scientist\nQuest Global\n3.4\n3.9K Reviews\n3 - 5 years\nNot Disclosed\nMumbai\nPosted: 5 days ago\nApply on company site\n"
+                                      "Job description\nStrong SQL skills, Databricks, Python, machine learning, AI assistants like Claude.\nKey Skills\nSQL\nPython\nDatabricks\nAbout company\nx"})
+cid = r.headers["Location"].split("capture=")[1]
+page = c.get(r.headers["Location"]).data.decode()
+assert "careers.quest-global.com" in page and 'value="company" selected' in page, "company method/link not prefilled"
+with c.session_transaction() as s:
+    tok = s["csrf"]
+c.post("/add", data={"_csrf": tok, "capture_id": cid, "source": "capture", "url": Q_URL, "title": "Data Scientist", "company": "Quest Global",
+                     "location": "Mumbai", "experience_text": "3 - 5 years", "key_skills": "SQL, Python, Databricks", "app_method": "company",
+                     "company_apply_url": "https://careers.quest-global.com/job/12345", "early_applicant": "unknown",
+                     "jd": "Strong SQL skills, Databricks, Python, machine learning.", "jd_source": "naukri-page", "posted_date": ""})
+q = con2.execute("SELECT * FROM jobs WHERE naukri_job_id='211226503499'").fetchone()
+assert q["app_method"] == "company" and q["company_apply_url"].startswith("https://careers.quest-global.com")
+r = c.post("/capture", data={"k": "ck", "url": "https://careers.quest-global.com/job/12345", "h1": "Data Scientist",
+                              "text": "Data Scientist\nJob description\nWe need SQL, PySpark, Databricks, Python, MLflow, Docker and LLM experience.\nAbout company\nx"})
+page = c.get(r.headers["Location"]).data.decode()
+assert "Attach this JD" in page and "Quest Global" in page
+cid = r.headers["Location"].split("capture=")[1]
+c.post(f"/job/{q['id']}/attach", data={"_csrf": tok, "capture_id": cid})
+q = con2.execute("SELECT * FROM jobs WHERE id=?", (q["id"],)).fetchone()
+assert q["jd_source"] == "company-site" and "PySpark" in q["jd"], dict(q)
+print("company-site JD attached:", q["jd"][:60])
+
 print(cycle.run(send_email=False))
 print("SMOKE OK")
