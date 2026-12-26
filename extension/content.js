@@ -4,26 +4,58 @@
   const LABELS = ["Early Applicant", "Keyskills", "Key Skills", "Location", "Work Experience"];
   let lastUrl = "";
 
+  const norm = s => (s || "").replace(/\s+/g, " ").trim();
+  const LABEL_RE = /^(early applicant|keyskills|key skills|location|work experience)$/i;
+  const canonLabel = t => /key ?skills/i.test(t) ? "Keyskills" : t.replace(/\b\w/g, c => c.toUpperCase()).replace("Early applicant", "Early Applicant");
+
+  // Smallest element holding all four labels of Naukri's "Job match score" (built from the label texts,
+  // so it does not depend on Naukri's class names or on icon-font characters inside the text).
   function findScoreBox() {
-    const all = [...document.querySelectorAll("div,section")].filter(e => {
-      const t = e.innerText || "";
-      return /^\s*Job match score/i.test(t) && /Work Experience/i.test(t) && t.length < 500;
-    });
-    return all.pop() || null; // innermost
+    const leaves = [...document.querySelectorAll("body *")].filter(e =>
+      !e.closest("#cm-banner") && /^(keyskills|key skills)$/i.test(norm(e.textContent)) &&
+      ![...e.children].some(c => /^(keyskills|key skills)$/i.test(norm(c.textContent))));
+    for (const leaf of leaves) {
+      let el = leaf;
+      for (let i = 0; i < 8 && el.parentElement; i++) {
+        el = el.parentElement;
+        const t = el.textContent || "";
+        if (/work experience/i.test(t) && /early applicant/i.test(t) && /location/i.test(t)) {
+          return t.length < 1500 ? el : null;
+        }
+      }
+    }
+    return null;
   }
+
+  const isLabel = e => LABEL_RE.test(norm(e.textContent)) && ![...e.children].some(c => LABEL_RE.test(norm(c.textContent)));
 
   function readTicks(box) {
     const T = {};
     if (!box) return T;
-    box.querySelectorAll("*").forEach(e => {
-      const t = (e.innerText || "").trim();
-      if (!LABELS.includes(t) || T[t]) return;
-      const p = e.parentElement;
-      const icon = [...p.querySelectorAll("*")].find(x => x !== e && !x.contains(e) && !e.contains(x)) || p;
-      const cs = getComputedStyle(icon);
-      T[t] = { cls: (icon.getAttribute("class") || "") + " " + (p.getAttribute("class") || ""),
-               color: cs.color, fill: cs.fill, bg: cs.backgroundColor, html: p.outerHTML.slice(0, 400) };
+    const items = [];
+    [...box.querySelectorAll("*")].filter(isLabel).forEach(lab => {
+      const name = canonLabel(norm(lab.textContent));
+      if (items.some(i => i.name === name)) return;
+      // the item = biggest ancestor (inside the box) that holds only this one label
+      let item = lab;
+      while (item.parentElement && item.parentElement !== box &&
+             [...item.parentElement.querySelectorAll("*")].filter(isLabel).length === 1) item = item.parentElement;
+      const parts = [item, ...item.querySelectorAll("*")].filter(e => e !== lab && !lab.contains(e));
+      const icons = parts.filter(e => e !== item && (/^(svg|img|i|path|use|circle)$/i.test(e.tagName) || !norm(e.textContent)));
+      const cls = parts.map(e => [e.getAttribute("class"), e.getAttribute("src"), e.getAttribute("href"),
+                                  e.getAttribute("xlink:href"), e.getAttribute("aria-label"), e.getAttribute("alt")]
+                                  .filter(Boolean).join(" ")).join(" ");
+      const colors = [];
+      (icons.length ? icons : parts).forEach(e => {
+        const cs = getComputedStyle(e), bf = getComputedStyle(e, "::before"), af = getComputedStyle(e, "::after");
+        colors.push(cs.color, cs.fill, cs.stroke, cs.backgroundColor, cs.borderTopColor, bf.color, bf.backgroundColor, af.color,
+                    e.getAttribute("fill"), e.getAttribute("stroke"));
+      });
+      items.push({ name, cls: cls.replace(/\s+/g, " ").slice(0, 400), colors: colors.filter(Boolean), hasIcon: icons.length > 0,
+                   html: item.outerHTML.slice(0, 600) });
     });
+    const v = self.CMTicks.decide(items);
+    items.forEach(i => { T[i.name] = { v: v[i.name], cls: i.cls, colors: [...new Set(i.colors)].slice(0, 12), html: i.html }; });
     return T;
   }
 
@@ -69,21 +101,33 @@
     if (res.paused) return;
     if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)} <span data-close style="margin-left:auto;cursor:pointer;font-weight:700">✕</span>`, "warn"); return; }
     const n = res.naukri || {};
-    const verdict = res.outcome === "already_applied" ? "<b>Already applied</b> – will not be applied again"
-      : res.outcome === "rejected_before" ? "<b>You rejected this job earlier</b>"
-      : res.eligible ? "<b style='color:#13a35a'>ELIGIBLE</b> – added to Today's eligible"
-      : "<b style='color:#d64545'>Not eligible</b>";
+    const V = {
+      already_applied: ["<b>Already applied</b> – removed from all lists, will not be applied again", "info"],
+      match: ["<b style='color:#13a35a'>✓ Job verified – MATCHES your requirements</b> (Naukri: Keyskills ✓, Work Experience ✓)", "ok"],
+      no_match: ["<b style='color:#d64545'>Job verified – does NOT match</b> (Naukri shows ✗)", "bad"],
+      not_verified: ["<b style='color:#a86400'>Unable to read Naukri's match score – NOT VERIFIED</b> (not counted as a mismatch; will be retried later)", "warn"],
+    };
+    const [verdict, tone] = res.outcome === "rejected_before" ? ["<b>You rejected this job earlier</b>", "info"]
+      : (V[res.verdict] || [res.eligible ? V.match[0] : V.not_verified[0], res.eligible ? "ok" : "warn"]);
     const method = res.app_method === "company" ? "Company website" : res.app_method === "direct" ? "Naukri Direct Apply" : "";
+    const meta = [res.company_category, res.target_group ? "in today's " + res.target_group + " list" : "", method].filter(Boolean).join(" · ");
     banner(
       `<b>Career Manager</b> ${verdict} ` +
       chip("Keyskills", n["Keyskills"]) + chip("Work Experience", n["Work Experience"]) + chip("Location", n["Location"]) +
       chip("Early Applicant", n["Early Applicant"]) +
-      (method ? `<span style="opacity:.75">${method}</span>` : "") +
+      (meta ? `<span style="opacity:.75">${esc(meta)}</span>` : "") +
       `<span style="margin-left:auto"></span>` +
       btn("Open in dashboard", res.job_url, false) +
-      (res.next_url ? btn(`Next job → (${res.remaining} left)`, res.next_url, true) : `<b>All recent jobs checked ✓</b>`) +
-      `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`,
-      res.eligible ? "ok" : (res.outcome === "already_applied" ? "info" : "bad"));
+      (res.next_url ? btn(`Next job → (${res.remaining} left)`, res.next_url, true) : `<b>All jobs verified ✓</b>`) +
+      `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, tone);
+  }
+
+  // If the score box is not recognised, send the area around "Job match score" so the reader can be fixed.
+  function diagHtml() {
+    const h = [...document.querySelectorAll("body *")].find(e => /^job match score$/i.test(norm(e.textContent)));
+    let el = h;
+    for (let i = 0; i < 3 && el && el.parentElement; i++) el = el.parentElement;
+    return el ? el.outerHTML.slice(0, 6000) : "no Job match score heading found";
   }
 
   function capture(tries) {
@@ -100,7 +144,8 @@
         score: box ? box.outerHTML.slice(0, 8000) : "",
         ticks: JSON.stringify(readTicks(box)),
         apply_href: applyHref(),
-        applied: h1 ? appliedOnPage(h1) : false
+        applied: h1 ? appliedOnPage(h1) : false,
+        diag: box ? "" : diagHtml()
       }
     }, show);
   }
@@ -134,19 +179,41 @@
   }
 
   let lastListKey = "";
+  // Naukri's left-hand "Company type" filter: which boxes did you tick? (read from the page, not guessed)
+  function companyTypesTicked() {
+    const NAMES = /^(foreign mnc|indian mnc|startup|corporate|others?)\b/i;
+    const out = new Set();
+    document.querySelectorAll("input[type=checkbox], [role=checkbox], label, [class*=chkLbl], [class*=checkbox]").forEach(e => {
+      const holder = e.closest("label, li, div") || e;
+      const txt = norm(holder.textContent).replace(/\s*\(?\d[\d,]*\)?\s*$/, "");
+      const m = txt.match(NAMES);
+      if (!m) return;
+      const input = holder.querySelector("input[type=checkbox]") || (e.matches("input") ? e : null);
+      const on = (input && input.checked) || holder.getAttribute("aria-checked") === "true" ||
+                 holder.querySelector("[aria-checked=true]") || /\b(checked|selected|active)\b/i.test(holder.className || "");
+      if (on) out.add(m[1].replace(/\b\w/g, c => c.toUpperCase()).replace("Mnc", "MNC"));
+    });
+    return [...out];
+  }
+
   function checkSearch() {
     const cards = readCards();
-    const key = location.href + "|" + cards.length;
+    const types = companyTypesTicked();
+    const key = location.href + "|" + cards.length + "|" + types.join(",");
     if (!cards.length || key === lastListKey) return;
     lastListKey = key;
-    chrome.runtime.sendMessage({ type: "capture_list", data: { page_url: location.href, cards } }, res => {
+    chrome.runtime.sendMessage({ type: "capture_list", data: { page_url: location.href, cards, company_types: types } }, res => {
       if (!res || res.paused) return;
       if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)} <span data-close style="margin-left:auto;cursor:pointer;font-weight:700">✕</span>`, "warn"); return; }
-      banner(`<b>Career Manager</b> saved ${cards.length} job cards from this page: <b>${res.new} new</b>, ${res.known} already known, ` +
-        `${res.already_applied} already applied (skipped), ${res.exp_mismatch} experience doesn't match` +
-        (res.too_old ? `, ${res.too_old} older than 7 days` : "") +
-        `. <span style="opacity:.75">Scroll / next page to save more.</span><span style="margin-left:auto"></span>` +
-        (res.next_url ? btn(`Check jobs on Naukri → (${res.remaining})`, res.next_url, true) : "<b>Nothing to check</b>") +
+      const t = res.classified_as ? `Companies recorded as <b>${esc(res.classified_as)}</b> (Naukri filter ticked). `
+        : (types.length > 1 ? "Several Company types ticked – companies NOT classified (tick only one). "
+        : "No Company type filter ticked – companies not classified. ");
+      const fresh = res.freshness_filter_days ? `Freshness ${res.freshness_filter_days} day(s). ` : "Freshness filter not set. ";
+      banner(`<b>Career Manager</b> saved ${cards.length} cards: <b>${res.new} new</b>, ${res.known} known, ` +
+        `${res.already_applied} already applied (skipped), ${res.below_3_years + res.exp_mismatch} experience not 3+ yrs` +
+        (res.too_old ? `, ${res.too_old} older than 7 days` : "") + `. ${t}${fresh}` +
+        `<span style="opacity:.75">Today's 80: ${res.allocation ? res.allocation.total.placed : "?"} placed.</span><span style="margin-left:auto"></span>` +
+        (res.next_url ? btn(`Verify jobs on Naukri → (${res.remaining})`, res.next_url, true) : "<b>All jobs verified ✓</b>") +
         `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, "info");
     });
   }

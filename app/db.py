@@ -141,10 +141,36 @@ def connect():
     con.executescript(SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(jobs)")}
     for col, typ in (("nk_keyskills", "INTEGER"), ("nk_experience", "INTEGER"), ("nk_location", "INTEGER"),
-                     ("nk_early", "INTEGER"), ("nk_score_html", "TEXT")):
-        if col not in have:  # Naukri's own job-match ticks: 1 = ✓, 0 = ✗, NULL = not captured
+                     ("nk_early", "INTEGER"), ("nk_score_html", "TEXT"),
+                     # 80-a-day upgrade (additive only; existing rows keep their data)
+                     ("company_norm", "TEXT"),            # normalised company name -> companies table
+                     ("verify_state", "TEXT DEFAULT 'unverified'"),  # unverified | verified | unreadable
+                     ("verified_at", "TEXT"),
+                     ("verify_attempts", "INTEGER DEFAULT 0"),
+                     ("last_attempt_at", "TEXT"),
+                     ("posted_text", "TEXT"),             # Naukri's own "Posted: 2 days ago" text
+                     ("search_freshness", "INTEGER"),     # jobAge of the Naukri search the card came from
+                     ("search_company_type", "TEXT"),     # Company type filter ticked on that search page
+                     ("target_group", "TEXT"),            # foreign_mnc | indian_mnc | established | NULL
+                     ("group_rank", "INTEGER")):
+        if col.split()[0] not in have:  # Naukri's own job-match ticks: 1 = ✓, 0 = ✗, NULL = not captured
             con.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
+    con.executescript(COMPANY_SCHEMA)
     return con
+
+
+COMPANY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS companies (
+    name_norm TEXT PRIMARY KEY,
+    display TEXT,
+    category TEXT NOT NULL DEFAULT 'unknown', -- foreign_mnc | indian_mnc | est_indian | est_foreign | established | startup | unknown
+    confidence TEXT DEFAULT 'low',            -- high | medium | low
+    source TEXT DEFAULT 'auto',               -- manual | naukri-filter | seed | auto
+    updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_jobs_group ON jobs(target_group);
+CREATE INDEX IF NOT EXISTS ix_jobs_cnorm ON jobs(company_norm);
+"""
 
 
 def log(con, action, job_id=None, detail=None):

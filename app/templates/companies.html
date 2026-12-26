@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% block title %}Companies{% endblock %}
+{% block body %}
+<div class="panel">
+  <h2 style="margin-top:0">Company classification</h2>
+  <p class="small muted">Decides which daily group a job goes into: <b>Foreign MNC</b> (30), <b>Indian MNC</b> (30), or <b>Established companies</b> (20, any non-startup of known type).
+  <b>Startup</b> and <b>Unknown</b> companies are never placed. Sources, strongest first: <b>manual</b> (your choice here, never overwritten) ·
+  <b>naukri-filter</b> (the card came from a Naukri search with that Company type ticked) · <b>seed</b> (built-in list of well-known companies) · <b>auto</b> (new, not yet classified).</p>
+  <div class="tabs" style="margin-bottom:8px">
+    {% for k, l in (("unknown","Needs review"),("open","With open jobs"),("all","All companies")) %}<a href="/companies?show={{k}}" class="{{ 'on' if show==k }}">{{ l }}</a>{% endfor %}
+  </div>
+  <form method="post" action="/companies?show={{ show }}">
+  <input type="hidden" name="_csrf" value="{{ csrf }}">
+  <div class="scroll"><table>
+    <thead><tr><th>Company</th><th>Category</th><th>Source</th><th>Confidence</th><th>Open jobs</th><th>All jobs</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><b>{{ r.display }}</b><div class="small muted">{{ r.name_norm }}</div></td>
+      <td><select name="cat:{{ r.name_norm }}">{% for k, v in CATS.items() %}<option value="{{k}}" {{ 'selected' if r.category==k }}>{{ v }}</option>{% endfor %}</select></td>
+      <td class="small">{{ r.source }}</td>
+      <td class="small">{{ r.confidence }}</td>
+      <td>{{ r.open_jobs or 0 }}</td>
+      <td>{{ r.jobs }}</td>
+    </tr>
+    {% else %}<tr><td colspan="6" class="muted" style="padding:20px;text-align:center">Nothing here.</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <div class="sticky-actions"><button class="btn p">Save classifications</button>
+    <span class="small muted">Only rows you change are saved (as “manual”). Not sure? Leave it Unknown — a company is never guessed to be an MNC.</span></div>
+  </form>
+</div>
+{% endblock %}
