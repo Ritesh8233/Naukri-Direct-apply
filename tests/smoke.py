@@ -17,14 +17,14 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 from app import db, ingest_email, jobs, profile as prof, screening, cycle  # noqa: E402
 
 ALERT = """<html><body><table>
-<tr><td><a href="https://www.naukri.com/job-listings-generative-ai-engineer-acme-analytics-pune-2-to-5-years-261226001111?src=alert">Generative AI Engineer</a>
+<tr><td><a href="https://www.naukri.com/job-listings-generative-ai-engineer-acme-analytics-pune-2-to-5-years-261226001111?src=alert"><div>Generative AI Engineer</div>
 <div>Acme Analytics</div><div>2-5 Yrs</div><div>Pune, Mumbai</div>
-<div>Python, LangChain, LangGraph, RAG, LLM, FastAPI, Docker, Vector Databases</div><div>1 day ago</div>
+<div>Python, LangChain, LangGraph, RAG, LLM, FastAPI, Docker, Vector Databases</div><div>1 day ago</div></a>
 <a href="https://www.naukri.com/job-listings-generative-ai-engineer-acme-analytics-pune-2-to-5-years-261226001111">Apply</a></td></tr>
-<tr><td><a href="https://click.naukri.com/r?u=https%3A%2F%2Fwww.naukri.com%2Fjob-listings-java-backend-developer-zeta-bengaluru-4-to-8-years-261226002222">Java Backend Developer</a>
-<div>Zeta Systems</div><div>4-8 Yrs</div><div>Bengaluru</div><div>Java, Spring Boot, Microservices, Kafka, AWS</div><div>2 days ago</div></td></tr>
-<tr><td><a href="https://www.naukri.com/job-listings-ml-engineer-orbit-hyderabad-1-to-4-years-261226003333">ML Engineer</a>
-<div>Orbit AI Labs</div><div>1-4 Yrs</div><div>Hyderabad</div><div>Machine Learning, PyTorch, Computer Vision, OpenCV, SQL, MLflow</div><div>Today</div><div>Early Applicant</div></td></tr>
+<tr><td><a href="https://click.naukri.com/r?u=https%3A%2F%2Fwww.naukri.com%2Fjob-listings-java-backend-developer-zeta-bengaluru-4-to-8-years-261226002222"><div>Java Backend Developer</div>
+<div>Zeta Systems</div><div>4-8 Yrs</div><div>Bengaluru</div><div>Java, Spring Boot, Microservices, Kafka, AWS</div><div>2 days ago</div></a></td></tr>
+<tr><td><a href="https://www.naukri.com/job-listings-ml-engineer-orbit-hyderabad-1-to-4-years-261226003333"><div>ML Engineer</div>
+<div>Orbit AI Labs</div><div>1-4 Yrs</div><div>Hyderabad</div><div>Machine Learning, PyTorch, Computer Vision, OpenCV, SQL, MLflow</div><div>Today</div><div>Early Applicant</div></a></td></tr>
 </table></body></html>"""
 
 con = db.connect()
@@ -112,5 +112,73 @@ r = c.post("/capture", data={"k": "ck", "url": "https://www.naukri.com/job-listi
 assert r.status_code == 302 and "capture=" in r.headers["Location"], r.headers
 page = c.get(r.headers["Location"]).data.decode()
 assert "Foo Labs" in page and "company" in page
+
+# ---- real Naukri email formats (links wrapped in the tr.naukri.com tracker) ----
+from urllib.parse import quote  # noqa: E402
+def tr(u):
+    return "https://tr.naukri.com/t?data=%7B%7D&redirect=" + quote(u, safe="")
+NEO_EARLY = f"""<html><body><p>Neo</p><p>Your AI job agent</p><p>Early apply ends at 6 AM</p><p>Gen AI Engineer</p>
+<p>Involead</p><p>Pune</p><p>3-6 Yrs</p><a href="{tr('https://www.naukri.com/job-apply-agent?navBarVisibility=false&notifType=new_job&jobId=261226007338&cta=apply_now')}">Apply now</a></body></html>"""
+NEO_DONE = f"""<html><body><p>Neo successfully applied</p><p>Your application for</p><p>Principal Data Scientist</p><p>at</p>
+<p>Benovymed Healthcare Private Limited</p><p>, Delhi / NCR has been submitted.</p>
+<a href="{tr('https://www.naukri.com/job-apply-agent?notifType=auto_applied_job&jobId=231226925588&cta=tuple')}">Track application</a></body></html>"""
+APPLIED = f"""<html><body><p>Your applications were sent, Good luck!</p>
+<a href="{tr('https://www.naukri.com/job-listings-231226019789?xp=1&utm_source=appliedJD')}"><div>Applied AI Backend Engineer</div><div>Acronotics</div></a>
+<p>Similar jobs for you</p>
+<a href="{tr('https://www.naukri.com/job-listings-gen-ai-engineer-indium-software-hyderabad-bengaluru-3-to-7-years-241226010623?xp=3&utm_source=suggestedJD')}"><div>Gen AI Engineer</div><div>Indium Software</div><div>3.6</div><div>Hybrid - Hyderabad, Bengaluru</div></a></body></html>"""
+NVITE = f"""<html><body><p>Ritesh, you're invited to apply to this job</p><p>Posted by Arting Digital</p><p>Sr. Associate Ai Ml Developer</p>
+<p>Indore</p><p>2 - 7 years</p><p>6.0 lacs - 9.5 lacs</p><p>In office</p><p>Pytorch, Opencv, Computer Vision, yolo, Object Detection, Machine Learning</p>
+<a href="{tr('http://my.naukri.com/AL/ResdexRMJMail/alid/x/redirectParam/applyBroadcastMail?f=261226803983&mid=261226803983')}">Apply now</a>
+<p>Job description</p><p>Strong hands-on experience in Python and Machine Learning.</p><p>Expertise in Computer Vision and OpenCV.</p>
+<p>Industry type</p><p>IT Services</p></body></html>"""
+e1 = ingest_email.parse_email("Neo Early Alert: Involead is Hiring for Gen Ai Engineer.", NEO_EARLY, db.now())
+e2 = ingest_email.parse_email("Your daily update: Jobs found & applied by your AI agent.", NEO_DONE, db.now())
+e3 = ingest_email.parse_email("You applied for 3 jobs on 24 Dec", APPLIED, db.now())
+e4 = ingest_email.parse_email("✉️ Job | Sr. Associate Ai Ml Developer in Indore", NVITE, db.now(), "<m1>")
+for name, e in (("neo-early", e1), ("neo-applied", e2), ("applied", e3), ("nvite", e4)):
+    print(name, [(j["_kind"], j["naukri_job_id"], j.get("title"), j.get("company"), j.get("location"), j.get("experience_text"),
+                  j.get("early_applicant")) for j in e])
+assert e1[0]["_kind"] == "early" and e1[0]["naukri_job_id"] == "261226007338" and e1[0]["early_applicant"] == "yes"
+assert e1[0]["title"] == "Gen AI Engineer" and e1[0]["company"] == "Involead"
+assert e2[0]["_kind"] == "applied_neo" and e2[0]["company"].startswith("Benovymed")
+kinds = {j["naukri_job_id"]: j["_kind"] for j in e3}
+assert kinds == {"231226019789": "applied", "241226010623": "new"}, kinds
+assert e4[0]["naukri_job_id"].startswith("nvite-261226803983-") and e4[0]["company"] == "Arting Digital" and "OpenCV" in e4[0]["jd"] and e4[0]["experience_text"]
+st = {}
+for sub, e in (("neo", e1), ("neo done", e2), ("You applied", e3), ("nvite", e4)):
+    for j in e:
+        ingest_email.ingest_one(con2, dict(j), sub, st)
+con2.commit()
+print("ingest stats:", st)
+assert st.get("applied_recorded") == 2
+r = con2.execute("SELECT status, posted_date FROM jobs WHERE naukri_job_id='231226019789'").fetchone()
+assert r["status"] == "Applied" and r["posted_date"] == "2026-12-23", dict(r)
+# an "applied" job later arriving in an alert must be skipped
+_, outcome = jobs.add_job(con2, {"naukri_job_id": "231226019789", "title": "Applied AI Backend Engineer",
+                                  "url": "https://www.naukri.com/job-listings-231226019789"}, {})
+assert outcome == "already_applied", outcome
+
+# ---- Naukri's own job match score captured from the page ----
+TICKS = '{"Early Applicant":{"cls":"ni-icon-check","color":"rgb(26, 160, 83)"},"Keyskills":{"cls":"ni-icon-cross","color":"rgb(110, 110, 110)"},"Location":{"cls":"ni-icon-check","color":"rgb(26, 160, 83)"},"Work Experience":{"cls":"ni-icon-check","color":"rgb(26, 160, 83)"}}'
+sc = jobs.parse_match_score("<div>Job match score</div>", TICKS)
+assert (sc["nk_early"], sc["nk_keyskills"], sc["nk_location"], sc["nk_experience"]) == (1, 0, 1, 1), sc
+r = c.post("/capture", data={"k": "ck", "url": "https://www.naukri.com/job-listings-ai-ml-engineer-raincloudsglobal-pune-2-to-7-years-241226014076",
+                              "h1": "AI/ML Engineer", "score": "<div>Job match score</div>", "ticks": TICKS,
+                              "text": "AI/ML Engineer\nRainclouds Global Solutions\n2 - 7 years\nNot Disclosed\nPune\nPosted: 2 days ago\nApply\nJob match score\nEarly Applicant\nKeyskills\nLocation\nWork Experience\nJob description\nBuild RAG systems, agents, tool calling, Python backend, SQL, LLM features, FastAPI, Docker.\nKey Skills\nRAG\nLLM\nPython\nSQL\nAbout company\nx"})
+loc = r.headers["Location"]; cid = loc.split("capture=")[1]
+page = c.get(loc).data.decode()
+assert "Rainclouds" in page
+with c.session_transaction() as s:
+    tok = s["csrf"]
+r = c.post("/add", data={"_csrf": tok, "capture_id": cid, "source": "capture", "url": "https://www.naukri.com/job-listings-ai-ml-engineer-raincloudsglobal-pune-2-to-7-years-241226014076",
+                         "title": "AI/ML Engineer", "company": "Rainclouds Global Solutions", "location": "Pune", "experience_text": "2 - 7 years",
+                         "jd": "Build RAG systems, agents, tool calling, Python backend, SQL, LLM features, FastAPI, Docker.", "key_skills": "RAG, LLM, Python, SQL",
+                         "app_method": "direct", "early_applicant": "unknown", "jd_source": "naukri-page", "posted_date": ""})
+row = con2.execute("SELECT * FROM jobs WHERE naukri_job_id='241226014076'").fetchone()
+print("rainclouds:", row["nk_keyskills"], row["nk_experience"], row["skills_ok"], row["exp_ok"], row["eligible"], row["early_applicant"])
+assert row["nk_keyskills"] == 0 and row["skills_ok"] == 0 and row["eligible"] == 0 and row["early_applicant"] == "yes"
+assert c.get(f"/job/{row['id']}").status_code == 200 and "Naukri" in c.get(f"/job/{row['id']}").data.decode()
+assert c.get("/settings").status_code == 200
+
 print(cycle.run(send_email=False))
 print("SMOKE OK")

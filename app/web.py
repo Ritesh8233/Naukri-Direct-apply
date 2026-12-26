@@ -31,7 +31,9 @@ VIEWS = {
     "approved": ("Approved – apply now", "status IN ('Approved','Submitting')"),
     "applied": ("Applied", "status='Applied'"),
     "failed": ("Failed", "status='Failed'"),
-    "needs_jd": ("Needs full JD", "status='Discovered' AND (skills_ok IS NULL OR exp_ok IS NULL)"),
+    "needs_jd": ("Check on Naukri (ticks needed)",
+                 "status='Discovered' AND bucket IN ('3d','7d') AND (skills_ok IS NULL OR exp_ok IS NULL) "
+                 "AND COALESCE(skills_ok,1)=1 AND COALESCE(exp_ok,1)=1"),
     "ineligible": ("Not eligible", "status='Discovered' AND (skills_ok=0 OR exp_ok=0)"),
     "eligible_more": ("Eligible (older / beyond 50)", "status='Discovered' AND eligible=1"),
     "rejected": ("Rejected", "status='Rejected'"),
@@ -150,18 +152,20 @@ def overview():
 
 @app.route("/")
 def dashboard():
-    view = request.args.get("view", "shortlisted")
+    counts = {k: g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {v[1]}").fetchone()[0] for k, v in VIEWS.items()}
+    default = "shortlisted" if counts["shortlisted"] or not counts["needs_jd"] else "needs_jd"
+    view = request.args.get("view", default)
     if view not in VIEWS:
-        view = "shortlisted"
+        view = default
     q = request.args.get("q", "").strip()
     where, args = VIEWS[view][1], []
     if q:
         where += " AND (company LIKE ? OR title LIKE ? OR location LIKE ? OR naukri_job_id LIKE ?)"
         args += [f"%{q}%"] * 4
     rows = g.con.execute(f"SELECT * FROM jobs WHERE {where} ORDER BY "
-                         "CASE bucket WHEN '3d' THEN 0 WHEN '7d' THEN 1 ELSE 2 END, match_pct DESC, id DESC LIMIT 500",
+                         "CASE bucket WHEN '3d' THEN 0 WHEN '7d' THEN 1 ELSE 2 END, "
+                         "CASE exp_ok WHEN 1 THEN 0 WHEN 0 THEN 2 ELSE 1 END, match_pct DESC, id DESC LIMIT 500",
                          args).fetchall()
-    counts = {k: g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {v[1]}").fetchone()[0] for k, v in VIEWS.items()}
     cards, last = overview()
     return render_template("dashboard.html", rows=rows, view=view, q=q, counts=counts, cards=cards, last=last,
                            primary=current_primary())
@@ -449,6 +453,9 @@ def add():
                                                  "company_apply_url", "early_applicant", "jd_source")}
         job["posted_date"] = job["posted_date"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", job["posted_date"]) else None
         job["source"] = f.get("source", "manual")
+        if f.get("capture_id"):  # keep Naukri's own match ticks read from the captured page
+            cap = db.get_setting(g.con, "capture:" + f["capture_id"], {}) or {}
+            job.update({k: cap[k] for k in jobsmod.NAUKRI_TICKS if k in cap})
         if not job["title"] or not (job["url"] or job["company"]):
             flash("Title and URL (or company) are required.")
             return render_template("add.html", job=job)
@@ -477,7 +484,8 @@ def capture():
     if not key or request.form.get("k") != key:
         abort(403)
     url = request.form.get("url", "")[:600]
-    job = jobsmod.parse_capture(url, request.form.get("h1", "")[:300], request.form.get("text", "")[:60000])
+    job = jobsmod.parse_capture(url, request.form.get("h1", "")[:300], request.form.get("text", "")[:60000],
+                                request.form.get("score", "")[:8000], request.form.get("ticks", "")[:6000])
     if "naukri.com" not in url:
         job.update({"jd_source": "company-site", "source": "capture"})
     cid = pysecrets.token_hex(8)

@@ -139,6 +139,11 @@ def connect():
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    have = {r[1] for r in con.execute("PRAGMA table_info(jobs)")}
+    for col, typ in (("nk_keyskills", "INTEGER"), ("nk_experience", "INTEGER"), ("nk_location", "INTEGER"),
+                     ("nk_early", "INTEGER"), ("nk_score_html", "TEXT")):
+        if col not in have:  # Naukri's own job-match ticks: 1 = ✓, 0 = ✗, NULL = not captured
+            con.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
     return con
 
 

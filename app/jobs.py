@@ -47,10 +47,15 @@ def add_job(con, job, stats=None):
     """Insert a job unless it is already known. Returns (job_id, outcome).
     outcome: new | updated | already_applied | rejected_before | known | duplicate"""
     stats = stats if stats is not None else {}
-    job = {k: (v.strip() if isinstance(v, str) else v) for k, v in job.items()}
+    job = {k: (v.strip() if isinstance(v, str) else v) for k, v in job.items() if not k.startswith("_")}
     job["naukri_job_id"] = job.get("naukri_job_id") or naukri_id(job.get("url"))
+    job["posted_date"] = job.get("posted_date") or posted_from_id(job["naukri_job_id"])
     ex = find_existing(con, job)
     if ex:
+        # Naukri's own match ticks (from a captured page) always refresh, even for known jobs.
+        ticks = {k: job[k] for k in NAUKRI_TICKS if k in job}
+        if ticks and ex["status"] not in ("Applied", "Rejected"):
+            con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in ticks)} WHERE id=?", (*ticks.values(), ex["id"]))
         if ex["status"] == "Applied":
             stats["already_applied_skipped"] = stats.get("already_applied_skipped", 0) + 1
             return ex["id"], "already_applied"
@@ -92,7 +97,8 @@ def add_job(con, job, stats=None):
                 jd=job.get("jd", ""), jd_source=job.get("jd_source", ""), key_skills=job.get("key_skills", ""),
                 app_method=job.get("app_method", "unknown"), company_apply_url=job.get("company_apply_url", ""),
                 early_applicant=job.get("early_applicant", "unknown"), fingerprint=fp,
-                duplicate_of=dup["id"] if dup else None, status=status, updated_at=db.now())
+                duplicate_of=dup["id"] if dup else None, status=status, updated_at=db.now(),
+                notes=job.get("notes", ""), **{k: job.get(k) for k in NAUKRI_TICKS})
     cur = con.execute(f"INSERT INTO jobs({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", tuple(cols.values()))
     jid = cur.lastrowid
     db.log(con, "job:discovered", jid, {"source": cols["source"], "duplicate_of": cols["duplicate_of"]})
@@ -102,6 +108,44 @@ def add_job(con, job, stats=None):
     stats["new"] = stats.get("new", 0) + 1
     rescore(con, jid)
     return jid, "new"
+
+
+NAUKRI_TICKS = ("nk_keyskills", "nk_experience", "nk_location", "nk_early", "nk_score_html")
+
+
+def posted_from_id(jid):
+    """Naukri job IDs start with the posting date: 261226007338 -> 2026-12-26."""
+    m = re.fullmatch(r"(\d{2})(\d{2})(\d{2})\d{6}", jid or "")
+    if not m:
+        return None
+    try:
+        d = dt.date(2000 + int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    except ValueError:
+        return None
+    age = (db.ist_now().date() - d).days
+    return d.isoformat() if 0 <= age <= 120 else None
+
+
+def mark_applied_external(con, job, evidence, stats=None):
+    """A Naukri email says this job was already applied to (by the user or by Naukri's Neo agent).
+    Record it as Applied so it is never suggested or applied to again."""
+    stats = stats if stats is not None else {}
+    job = {k: v for k, v in job.items() if not k.startswith("_")}
+    job["naukri_job_id"] = job.get("naukri_job_id") or naukri_id(job.get("url"))
+    ex = find_existing(con, job)
+    if ex and ex["status"] == "Applied":
+        return ex["id"]
+    if ex:
+        jid = ex["id"]
+    else:
+        jid, _ = add_job(con, job, {})
+    con.execute("INSERT INTO applications(job_id,method,resume_ref,answers_json,approved_at,submitted_at,confirmation,"
+                "status) VALUES(?,?,?,?,?,?,?,?)",
+                (jid, "direct", "Naukri profile resume", "[]", None, job.get("first_seen") or db.now(), evidence, "Applied"))
+    con.execute("UPDATE jobs SET notes=? WHERE id=?", ("Applied outside Career Manager. " + evidence, jid))
+    db.set_status(con, jid, "Applied", evidence)
+    stats["applied_recorded"] = stats.get("applied_recorded", 0) + 1
+    return jid
 
 
 def age_days(row):
@@ -117,6 +161,22 @@ def rescore(con, job_id, p=None):
     p = p or prof.load()
     row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
     a = matcher.analyse(p, dict(row))
+    # Naukri's own "Job match score" ticks, when captured from the job page, decide the indicators.
+    nk = {"skills": row["nk_keyskills"], "experience": row["nk_experience"], "location": row["nk_location"]}
+    a["naukri"] = {**nk, "early": row["nk_early"]}
+    for part, v in nk.items():
+        if v is not None:
+            a[part]["resume_ok"] = a[part]["ok"]
+            a[part]["ok"] = v
+            a[part]["source"] = "Naukri job match score"
+    if row["nk_early"] is not None:
+        con.execute("UPDATE jobs SET early_applicant=? WHERE id=?", ("yes" if row["nk_early"] else "no", job_id))
+    a["eligible"] = 1 if (a["skills"]["ok"] == 1 and a["experience"]["ok"] == 1) else 0
+    if any(v is not None for v in nk.values()):
+        a["reason"] = ("Eligible by Naukri's job match score (Keyskills ✓, Work Experience ✓)." if a["eligible"] else
+                       "Not eligible by Naukri's job match score: " +
+                       ", ".join(n for n, k in (("Keyskills", "skills"), ("Work Experience", "experience"))
+                                 if a[k]["ok"] != 1) + " not matched.") + " Resume-based view: " + a["reason"]
     age = age_days(row)
     bucket = "3d" if age is not None and age <= 3 else ("7d" if age is not None and age <= 7 else "old")
     con.execute("UPDATE jobs SET match_json=?, match_pct=?, skills_ok=?, exp_ok=?, loc_ok=?, eligible=?, bucket=?, "
@@ -128,7 +188,61 @@ def rescore(con, job_id, p=None):
 
 # ---------- parsing a Naukri job page captured by the bookmarklet ----------
 
-def parse_capture(url, h1, text):
+NK_LABELS = {"early applicant": "nk_early", "keyskills": "nk_keyskills", "key skills": "nk_keyskills",
+             "location": "nk_location", "work experience": "nk_experience"}
+NK_NEG = re.compile(r"cross|close|unmatch|mismatch|not-?match|nomatch|unchecked|fail|grey|gray|disabled|error|\bred\b", re.I)
+NK_POS = re.compile(r"check|tick|success|green|matched|\bmatch\b|done|valid|active", re.I)
+
+
+def parse_match_score(score_html, ticks_json=None):
+    """Naukri's 'Job match score' box -> {nk_keyskills: 1/0, ...}. The bookmarklet sends both the box HTML
+    and, per label, the icon's class/colour as seen by the browser (ticks_json); the latter wins."""
+    out = {}
+    if ticks_json:
+        try:
+            for label, info in json.loads(ticks_json).items():
+                col = NK_LABELS.get(label.strip().lower())
+                if not col:
+                    continue
+                s = json.dumps(info)
+                rgb = re.search(r"rgb\((\d+),\s*(\d+),\s*(\d+)", s)
+                if rgb:
+                    r, g, b = map(int, rgb.groups())
+                    if g > 120 and g > r + 40 and g > b + 20:
+                        out[col] = 1
+                        continue
+                    if abs(r - g) < 30 and abs(g - b) < 30:
+                        out[col] = 0
+                        continue
+                if NK_NEG.search(s):
+                    out[col] = 0
+                elif NK_POS.search(s):
+                    out[col] = 1
+        except ValueError:
+            pass
+    if score_html and len(out) < 4:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(score_html, "html.parser")
+        for el in soup.find_all(string=True):
+            label = el.strip().lower()
+            col = NK_LABELS.get(label)
+            if not col or col in out:
+                continue
+            item = el.parent.parent if el.parent is not None and el.parent.parent is not None else el.parent
+            attrs = " ".join(" ".join(v) if isinstance(v, list) else str(v)
+                             for t in item.find_all(True) for k, v in t.attrs.items() if k in ("class", "src", "alt",
+                                                                                              "aria-label", "fill",
+                                                                                              "data-icon", "href"))
+            if NK_NEG.search(attrs):
+                out[col] = 0
+            elif NK_POS.search(attrs):
+                out[col] = 1
+    if score_html:
+        out["nk_score_html"] = score_html[:8000]
+    return out
+
+
+def parse_capture(url, h1, text, score_html="", ticks_json=""):
     t = text or ""
     lines = [l.strip() for l in t.splitlines() if l.strip()]
     job = {"url": url, "naukri_job_id": naukri_id(url), "title": (h1 or "").strip(), "source": "capture",
@@ -143,7 +257,8 @@ def parse_capture(url, h1, text):
         job["app_method"] = "company"
     elif re.search(r"^\s*apply\s*$", t, re.I | re.M):
         job["app_method"] = "direct"
-    job["early_applicant"] = "yes" if re.search(r"early applicant", t, re.I) else "unknown"
+    # "Early Applicant" is always printed in the match-score box; only its tick (nk_early) says yes/no.
+    job.update(parse_match_score(score_html, ticks_json))
     posted = re.search(r"Posted:\s*([^\n|]+)", t, re.I)
     if posted:
         job["posted_date"] = _relative_date(posted.group(1))
@@ -154,10 +269,12 @@ def parse_capture(url, h1, text):
             if not re.search(r"\d+\s*(-|–)\s*\d+\s*yrs|reviews|^\d(\.\d)?$|₹|not disclosed", cand, re.I):
                 job["company"] = cand
                 break
-    for city in matcher.CITIES:
-        mm = re.search(r"(?<![A-Za-z])" + re.escape(city) + r"(?![A-Za-z])[^\n]{0,60}", t, re.I)
-        if mm and len(mm.group(0)) < 90:
-            job["location"] = mm.group(0).strip(" ,|")
+    # Location: first city line just under the title (the sidebar lists other jobs' cities further down).
+    start = lines.index(job["title"]) if job["title"] in lines else 0
+    city_re = re.compile(r"(?<![A-Za-z])(" + "|".join(re.escape(c) for c in matcher.CITIES) + r")(?![A-Za-z])", re.I)
+    for cand in lines[start:start + 14]:
+        if city_re.search(cand) and len(cand) < 120:
+            job["location"] = cand.strip(" ,|")
             break
     ks = re.search(r"Key Skills\s*\n(.+?)(?:\n\s*(?:About company|Company Info|Similar jobs|Reviews)|$)", t, re.I | re.S)
     if ks:

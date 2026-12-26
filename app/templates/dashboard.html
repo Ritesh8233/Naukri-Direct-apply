@@ -38,7 +38,7 @@
 <tr>
   <td><input type="checkbox" class="sel" name="ids" value="{{ r.id }}" onchange="count()"></td>
   <td><b>{{ r.company or '—' }}</b>{% if r.saved %} <span class="chip a">saved</span>{% endif %}</td>
-  <td><a href="/job/{{ r.id }}">{{ r.title }}</a></td>
+  <td><a href="/job/{{ r.id }}">{{ r.title }}</a>{% if r.url and r.url.startswith("http") %} <a href="{{ r.url }}" target="_blank" rel="noopener" class="small" title="Open on Naukri">Naukri ↗</a>{% endif %}</td>
   <td class="small">{{ r.naukri_job_id or '—' }}</td>
   <td class="small">{{ r.location or '—' }}</td>
   <td class="small">{{ r.experience_text or '—' }}</td>

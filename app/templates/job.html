@@ -31,6 +31,17 @@
       <div><span class="dot {{ a.experience.ok|dot }}">Work experience</span><div class="small">{{ a.experience.reason }}<br><span class="muted">{{ a.experience.note }}</span></div></div>
       <div><span class="dot {{ a.location.ok|dot }}">Location</span><div class="small">{{ a.location.value or 'not stated' }} {% if a.location.ok==0 %}(not your preference – does not reject the job){% endif %}</div></div>
     </div>
+    {% set nk = a.naukri or {} %}
+    {% if nk.get('skills') is not none or nk.get('experience') is not none or nk.get('location') is not none or nk.get('early') is not none %}
+    <div class="good small" style="margin-bottom:10px"><b>Naukri's job match score</b> (from the job page – used for eligibility):
+      {% for label, v in [('Early Applicant', nk.get('early')), ('Keyskills', nk.get('skills')), ('Location', nk.get('location')), ('Work Experience', nk.get('experience'))] %}
+        <span class="chip {{ 'g' if v==1 else ('r' if v==0 else '') }}">{{ '✓' if v==1 else ('✗' if v==0 else '?') }} {{ label }}</span>
+      {% endfor %}
+      {% if a.skills.resume_ok is defined and a.skills.resume_ok != a.skills.ok %}<div class="muted">Resume-based Keyskills says {{ {1:'match',0:'no match'}.get(a.skills.resume_ok,'unconfirmed') }}. If Naukri says ✗ but your resume has these skills, add them to your Naukri profile's Key Skills.</div>{% endif %}
+    </div>
+    {% else %}
+    <p class="small muted">Naukri's own ✓/✗ not captured yet – open the job on Naukri and click the “Send job to Career Manager” bookmark. Indicators below are from your resume.</p>
+    {% endif %}
     <table>
       <tr><td>Key skills compatibility</td><td style="width:45%"><div class="meter"><i style="width:{{ a.skills.score or 0 }}%"></i></div></td><td>{{ a.skills.score if a.skills.score is not none else '—' }}%</td></tr>
       <tr><td>Experience compatibility</td><td><div class="meter"><i style="width:{{ a.experience.score or 0 }}%"></i></div></td><td>{{ a.experience.score }}%</td></tr>

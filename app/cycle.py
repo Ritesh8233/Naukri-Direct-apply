@@ -95,6 +95,7 @@ def build_report(con, stats, errors, n3, n7):
              f"6. Duplicate postings skipped:          {stats.get('duplicates_skipped', 0)}",
              f"7. Already-applied jobs skipped:        {stats.get('already_applied_skipped', 0)}",
              f"   Previously rejected jobs skipped:    {stats.get('rejected_skipped', 0)}",
+             f"   Applied jobs recorded from Naukri emails (by you or Naukri Neo): {stats.get('applied_recorded', 0)}",
              f"8. Saved jobs:                          {c('SELECT COUNT(*) FROM jobs WHERE saved=1 AND status NOT IN (?,?,?)', *db.TERMINAL)}",
              f"9. Pending approval:                    {c('SELECT COUNT(*) FROM jobs WHERE status=?', 'Pending Approval')}",
              f"   Approved, not yet submitted:         {c('SELECT COUNT(*) FROM jobs WHERE status IN (?,?)', 'Approved', 'Submitting')}",
