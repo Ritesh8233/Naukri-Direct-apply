@@ -34,6 +34,11 @@ def redact(text):
 
 
 def _sdk():
+    # The SDK lives in BASE/pylib (pip --target) so the Debian-managed system packages are never touched.
+    import sys
+    lib = str(config.BASE / "pylib")
+    if lib not in sys.path and (config.BASE / "pylib").is_dir():
+        sys.path.insert(0, lib)
     try:
         import anthropic  # imported lazily: the web worker does not pay for it unless AI is used
         return anthropic

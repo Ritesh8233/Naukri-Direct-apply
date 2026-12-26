@@ -25,7 +25,7 @@ Rules that hold in every stage:
 | 11 Tests, security, deploy | done | `tests/test_agent.py` passes 10 checks. The old suites still pass: test_upgrade 27, smoke, ticks. CSRF and login cover every new route. |
 
 ## To switch AI on (one-time, on the server)
-1. `pip install --break-system-packages anthropic`
+1. `pip install --break-system-packages --target /opt/job-hunt/pylib anthropic` (done on 27 Dec 2026, anthropic 2.25.0; kept separate from the Debian system packages)
 2. Add `ANTHROPIC_API_KEY=...` to `/opt/job-hunt/secrets/config.env` (chmod 600).
 3. Restart `job-hunt-web`. The Control center then shows "On".
 
