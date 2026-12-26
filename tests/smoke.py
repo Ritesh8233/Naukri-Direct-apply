@@ -206,5 +206,26 @@ q = con2.execute("SELECT * FROM jobs WHERE id=?", (q["id"],)).fetchone()
 assert q["jd_source"] == "company-site" and "PySpark" in q["jd"], dict(q)
 print("company-site JD attached:", q["jd"][:60])
 
+# ---- Chrome extension endpoint ----
+assert c.post("/api/capture", json={"url": "https://www.naukri.com/job-listings-x-261226001111"}).status_code == 403
+api = web.app.test_client()  # no login session, key only (like the extension)
+INNEFU = "https://www.naukri.com/job-listings-ai-ml-data-engineer-innefu-labs-new-delhi-3-to-8-years-231226500911"
+TK = '{"Early Applicant":{"cls":"ni-icon-cross","color":"rgb(120, 120, 120)"},"Keyskills":{"cls":"ni-icon-cross","color":"rgb(120, 120, 120)"},"Location":{"cls":"ni-icon-check","color":"rgb(26, 160, 83)"},"Work Experience":{"cls":"ni-icon-check","color":"rgb(26, 160, 83)"}}'
+r = api.post("/api/capture", headers={"X-Capture-Key": "ck"}, json={
+    "url": INNEFU, "h1": "AI/ML & Data Engineer", "ticks": TK, "score": "<div>Job match score</div>", "apply_href": "",
+    "text": "AI/ML & Data Engineer\nInnefu Labs\n3.7\n114 Reviews\n3 - 8 years\nNot Disclosed\nNew Delhi\nPosted: 3 days ago\nApply on company site\n"
+            "Job description\nDeploy models through APIs, monitor data quality and model drift. Regression, tree-based models, Python, SQL.\nKey Skills\nPython\nSQL\nMachine Learning\nAbout company\nx"})
+res = r.get_json()
+print("api_capture:", r.status_code, {k: res.get(k) for k in ("title", "company", "eligible", "naukri", "app_method", "next_url", "remaining")})
+assert r.status_code == 200 and res["naukri"]["Keyskills"] == 0 and res["naukri"]["Work Experience"] == 1 and res["eligible"] is False
+assert res["app_method"] == "company" and res["company"] == "Innefu Labs"
+TK_OK = TK.replace('"Keyskills":{"cls":"ni-icon-cross","color":"rgb(120, 120, 120)"}', '"Keyskills":{"cls":"ni-icon-check","color":"rgb(26, 160, 83)"}')
+r = api.post("/api/capture", headers={"X-Capture-Key": "ck"}, json={"url": INNEFU, "h1": "AI/ML & Data Engineer", "ticks": TK_OK,
+                                                                   "score": "<div>Job match score</div>", "text": "AI/ML & Data Engineer\nInnefu Labs\n3 - 8 years\nNew Delhi\nJob description\nPython SQL ML"})
+res = r.get_json()
+assert res["eligible"] is True and res["status"] in ("Shortlisted", "Pending Approval", "Saved"), res
+print("re-check with Keyskills ✓ ->", res["status"])
+assert c.get("/check/start").status_code == 302
+
 print(cycle.run(send_email=False))
 print("SMOKE OK")

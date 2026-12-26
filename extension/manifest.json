@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Career Manager – Naukri job checker",
+  "version": "1.0.0",
+  "description": "When you open a Naukri job page, sends its JD and Naukri's Job match score ticks to your own Career Manager dashboard, and offers the next job to check.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://localhost:9401/*", "http://127.0.0.1:9401/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["https://www.naukri.com/job-listings-*", "https://naukri.com/job-listings-*"],
+    "js": ["content.js"],
+    "run_at": "document_idle"
+  }],
+  "options_page": "options.html",
+  "action": { "default_title": "Career Manager – Naukri job checker" }
+}

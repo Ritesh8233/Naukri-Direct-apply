@@ -9,6 +9,21 @@
     <tr><td>Daily cycle</td><td>09:30 IST every day (server timer) · report by about 10:00 IST</td></tr>
   </table>
 </div>
+<div class="panel" id="extension">
+  <h2>Chrome extension – automatic Naukri check</h2>
+  <p class="small">Reads Naukri's <b>Job match score</b> (Keyskills, Work Experience, Location, Early Applicant), the JD and the apply type every time you open a Naukri job page, and shows a <b>Next job →</b> bar.</p>
+  <ol class="small">
+    <li>Chrome → address bar: <code>chrome://extensions</code> → turn on <b>Developer mode</b> (top right).</li>
+    <li>Click <b>Load unpacked</b> → choose the folder <code>C:\Ritesh8233\Naukri-Direct-apply\extension</code>.</li>
+    <li>Click the extension's icon (puzzle piece → Career Manager) to open its setup, paste the two values below, <b>Save</b>.</li>
+    <li>Back here, on the Dashboard click <b>Start checking on Naukri ↗</b>.</li>
+  </ol>
+  {% if capture_key %}
+  <label>Dashboard address</label><input type="text" readonly value="{{ host }}" onclick="this.select()">
+  <label>Capture key</label><input type="text" readonly value="{{ capture_key }}" onclick="this.select()">
+  {% endif %}
+  <p class="small muted">The dashboard must be reachable (SSH tunnel running) while you check jobs.</p>
+</div>
 <div class="panel">
   <h2>Capture button (bookmarklet)</h2>
   <p class="small">Drag this to your Chrome bookmarks bar. On a Naukri job page that you have open, click it: the JD and Naukri's <b>Job match score</b> ticks are sent here. If the page shows <b>Apply on company site</b>, the job is saved as a Company website application; open the company page and click the bookmark there too to use the company's own JD.</p>

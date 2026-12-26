@@ -15,6 +15,13 @@
   <form method="post" action="/run-now" style="margin-left:auto"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn">Run cycle now</button></form>
 </div>
 
+{% if counts['needs_jd'] %}
+<div class="panel" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+  <b>{{ counts['needs_jd'] }} recent job(s) need Naukri's ✓/✗.</b>
+  <a class="btn p" href="/check/start" target="_blank" rel="noopener">Start checking on Naukri ↗</a>
+  <span class="small muted">Opens the first job in your Chrome; the Career Manager extension reads Naukri's ticks and shows a “Next job →” bar. <a href="/settings#extension">Set up the extension</a></span>
+</div>
+{% endif %}
 <div class="tabs">
   {% for k,v in VIEWS.items() %}<a href="/?view={{k}}" class="{{ 'on' if view==k }}">{{ v[0] }}<i>{{ counts[k] }}</i></a>{% endfor %}
 </div>

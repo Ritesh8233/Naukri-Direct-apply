@@ -47,7 +47,7 @@ VIEWS = {
 @app.before_request
 def _open():
     g.con = db.connect()
-    if request.endpoint in ("login", "static", "capture", "health"):
+    if request.endpoint in ("login", "static", "capture", "health", "api_capture"):
         return
     if not session.get("ok"):
         return redirect(url_for("login", next=request.path))
@@ -503,6 +503,70 @@ def job_attach(jid):
         db.set_status(g.con, jid, "Pending Approval", "JD replaced by company-site JD after approval")
     flash("Company-site JD attached. Regenerate the customised resume so it uses this JD.")
     return redirect(url_for("job", jid=jid) + "#resume")
+
+
+CHECK_QUEUE = ("status IN ('Discovered','Shortlisted') AND bucket IN ('3d','7d') AND COALESCE(jd_source,'')!='naukri-page' "
+               "AND nk_score_html IS NULL AND url LIKE 'https://www.naukri.com/job-listings-%' "
+               "AND COALESCE(exp_ok,1)=1 AND COALESCE(skills_ok,1)=1")
+CHECK_ORDER = ("CASE bucket WHEN '3d' THEN 0 ELSE 1 END, CASE exp_ok WHEN 1 THEN 0 ELSE 1 END, "
+               "CASE early_applicant WHEN 'yes' THEN 0 ELSE 1 END, posted_date DESC, id")
+
+
+def next_to_check(exclude_id=None):
+    r = g.con.execute(f"SELECT id, url, title, company FROM jobs WHERE {CHECK_QUEUE} AND id!=? ORDER BY {CHECK_ORDER} LIMIT 1",
+                      (exclude_id or -1,)).fetchone()
+    n = g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {CHECK_QUEUE} AND id!=?", (exclude_id or -1,)).fetchone()[0]
+    return r, n
+
+
+@app.route("/check/start")
+def check_start():
+    """Opens the first job that still needs Naukri's ticks; the Chrome extension takes it from there."""
+    r, n = next_to_check()
+    if not r:
+        flash("Nothing left to check on Naukri – all recent jobs have Naukri's ticks.")
+        return redirect(url_for("dashboard"))
+    db.log(g.con, "check:start", r["id"], f"{n} in queue")
+    return redirect(r["url"])
+
+
+@app.route("/api/capture", methods=["POST"])
+def api_capture():
+    """Called by the Chrome extension when YOU open a Naukri job page. Saves the JD and Naukri's own
+    job-match ticks, re-scores, and returns the result plus the next job to check."""
+    key = config.secrets().get("CAPTURE_KEY")
+    if not key or request.headers.get("X-Capture-Key") != key:
+        return {"error": "Wrong or missing capture key – open the extension's Options and paste the key from Settings."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    url = str(d.get("url", ""))[:600]
+    if "naukri.com/job-listings-" not in url:
+        return {"error": "Not a Naukri job page."}, 400
+    job = jobsmod.parse_capture(url, str(d.get("h1", ""))[:300], str(d.get("text", ""))[:60000],
+                                str(d.get("score", ""))[:8000], str(d.get("ticks", ""))[:6000])
+    ah = str(d.get("apply_href", ""))[:1000]
+    if ah.startswith("http") and "naukri.com" not in ah:
+        job["company_apply_url"] = ah
+    if not job.get("title"):
+        return {"error": "Could not read the job title on this page."}, 400
+    jid, outcome = jobsmod.add_job(g.con, job)
+    a = jobsmod.rescore(g.con, jid)
+    r = job_or_404(jid)
+    if r["eligible"] and r["status"] == "Discovered" and r["bucket"] in ("3d", "7d"):
+        db.set_status(g.con, jid, "Shortlisted", "eligible by Naukri job match score")
+        r = job_or_404(jid)
+    db.log(g.con, "check:captured", jid, {"outcome": outcome, "keyskills": r["nk_keyskills"], "exp": r["nk_experience"]})
+    g.con.commit()
+    nxt, remaining = next_to_check(jid)
+    return {
+        "id": jid, "title": r["title"], "company": r["company"], "status": r["status"], "outcome": outcome,
+        "eligible": bool(r["eligible"]), "match_pct": r["match_pct"], "app_method": r["app_method"],
+        "naukri": {"Early Applicant": r["nk_early"], "Keyskills": r["nk_keyskills"], "Location": r["nk_location"],
+                   "Work Experience": r["nk_experience"]},
+        "resume_skills": a["skills"].get("resume_ok", a["skills"]["ok"]),
+        "job_url": request.host_url.rstrip("/") + url_for("job", jid=jid),
+        "next_url": nxt["url"] if nxt else None, "next_title": f'{nxt["title"]} – {nxt["company"]}' if nxt else None,
+        "remaining": remaining,
+    }
 
 
 @app.route("/capture", methods=["POST"])
