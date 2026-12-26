@@ -15,7 +15,7 @@ from urllib.parse import quote
 from flask import (Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for)
 from werkzeug.security import check_password_hash
 
-from . import config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf, screening
+from . import allocate, companies, config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf, screening
 
 app = Flask(__name__)
 _sec = config.secrets()
@@ -26,28 +26,58 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 STATUSES = ["Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied",
             "Failed", "Rejected", "Duplicate Skipped"]
 VIEWS = {
-    "shortlisted": ("Today's eligible", "status='Shortlisted'"),
-    "saved": ("Saved", "saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped')"),
+    "all80": ("All 80 jobs", "target_group IS NOT NULL"),
+    "g_foreign": ("Foreign MNC", "target_group='foreign_mnc'"),
+    "g_indian": ("Indian MNC", "target_group='indian_mnc'"),
+    "g_est": ("Established companies", "target_group='established'"),
+    "needs_jd": ("Needs verification",
+                 "status IN ('Discovered','Shortlisted','Saved') AND COALESCE(verify_state,'unverified')!='verified' "
+                 "AND (target_group IS NOT NULL OR bucket IN ('3d','7d'))"),
+    "shortlisted": ("Eligible jobs", "eligible=1 AND status IN ('Shortlisted','Saved','Pending Approval','Approved')"),
     "pending": ("Pending approval", "status='Pending Approval'"),
     "approved": ("Approved – apply now", "status IN ('Approved','Submitting')"),
-    "applied": ("Applied", "status='Applied'"),
-    "failed": ("Failed", "status='Failed'"),
-    "needs_jd": ("Not yet checked on Naukri",
-                 "status='Discovered' AND bucket IN ('3d','7d') AND (skills_ok IS NULL OR exp_ok IS NULL) "
-                 "AND COALESCE(skills_ok,1)=1 AND COALESCE(exp_ok,1)=1"),
-    "ineligible": ("Not eligible", "status='Discovered' AND (skills_ok=0 OR exp_ok=0)"),
-    "eligible_more": ("Eligible (older / beyond 50)", "status='Discovered' AND eligible=1"),
+    "applied": ("Already applied", "status='Applied'"),
     "rejected": ("Rejected", "status='Rejected'"),
+    "saved": ("Saved", "saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped')"),
+    "failed": ("Failed", "status='Failed'"),
+    "ineligible": ("Not matching (Naukri ✗)", "status='Discovered' AND verify_state='verified' AND eligible=0"),
+    "eligible_more": ("Eligible (older / beyond 80)", "status='Discovered' AND eligible=1"),
     "duplicates": ("Duplicates skipped", "status='Duplicate Skipped'"),
     "all": ("All jobs", "1=1"),
+}
+FILTERS = {  # dashboard filter -> SQL (values are fixed here, never taken from the request)
+    "cat": {c: f"company_norm IN (SELECT name_norm FROM companies WHERE category='{c}')" for c in companies.CATEGORIES},
+    "fresh": {"1": "posted_date>=date('now','+330 minutes','-1 day')", "3": "posted_date>=date('now','+330 minutes','-3 day')",
+              "7": "posted_date>=date('now','+330 minutes','-7 day')"},
+    "match": {"match": "verify_state='verified' AND eligible=1", "nomatch": "verify_state='verified' AND eligible=0",
+              "unverified": "COALESCE(verify_state,'unverified')!='verified'"},
+    "exp": {"3plus": "1=1"},  # applied in Python (needs range parsing)
 }
 
 
 # ---------------- plumbing ----------------
 
+_BOOTED = False
+
+
+def _bootstrap(con):
+    """Once per process: built-in company list, company links for old jobs, verify state for old ticks, 80-job lists."""
+    global _BOOTED
+    if _BOOTED:
+        return
+    companies.seed(con)
+    companies.sync_jobs(con)
+    con.execute("UPDATE jobs SET verify_state='verified', verified_at=COALESCE(verified_at, updated_at) "
+                "WHERE nk_keyskills IS NOT NULL AND nk_experience IS NOT NULL AND COALESCE(verify_state,'')!='verified'")
+    allocate.allocate(con)
+    con.commit()
+    _BOOTED = True
+
+
 @app.before_request
 def _open():
     g.con = db.connect()
+    _bootstrap(g.con)
     if request.endpoint in ("login", "static", "capture", "health", "api_capture", "api_capture_list"):
         return
     if not session.get("ok"):
@@ -154,38 +184,98 @@ def overview():
 @app.route("/")
 def dashboard():
     counts = {k: g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {v[1]}").fetchone()[0] for k, v in VIEWS.items()}
-    default = "shortlisted" if counts["shortlisted"] or not counts["needs_jd"] else "needs_jd"
+    default = "all80" if counts["all80"] else ("needs_jd" if counts["needs_jd"] else "shortlisted")
     view = request.args.get("view", default)
     if view not in VIEWS:
         view = default
-    q = request.args.get("q", "").strip()
+    f = {k: request.args.get(k, "").strip() for k in ("q", "company", "title", "loc", "cat", "fresh", "match", "exp", "status")}
     where, args = VIEWS[view][1], []
-    if q:
+    if f["q"]:
         where += " AND (company LIKE ? OR title LIKE ? OR location LIKE ? OR naukri_job_id LIKE ?)"
-        args += [f"%{q}%"] * 4
-    rows = g.con.execute(f"SELECT * FROM jobs WHERE {where} ORDER BY "
-                         "CASE bucket WHEN '3d' THEN 0 WHEN '7d' THEN 1 ELSE 2 END, "
-                         "CASE exp_ok WHEN 1 THEN 0 WHEN 0 THEN 2 ELSE 1 END, match_pct DESC, id DESC LIMIT 500",
-                         args).fetchall()
+        args += [f"%{f['q']}%"] * 4
+    for k, col in (("company", "company"), ("title", "title"), ("loc", "location")):
+        if f[k]:
+            where += f" AND {col} LIKE ?"
+            args.append(f"%{f[k]}%")
+    for k in ("cat", "fresh", "match"):
+        if f[k] in FILTERS[k]:
+            where += " AND " + FILTERS[k][f[k]]
+    if f["status"] in STATUSES:
+        where += " AND status=?"
+        args.append(f["status"])
+    order = ("CASE target_group WHEN 'foreign_mnc' THEN 0 WHEN 'indian_mnc' THEN 1 WHEN 'established' THEN 2 ELSE 3 END, "
+             "group_rank, CASE bucket WHEN '3d' THEN 0 WHEN '7d' THEN 1 ELSE 2 END, "
+             "CASE exp_ok WHEN 1 THEN 0 WHEN 0 THEN 2 ELSE 1 END, match_pct DESC, id DESC")
+    rows = g.con.execute(f"SELECT * FROM jobs WHERE {where} ORDER BY {order} LIMIT 500", args).fetchall()
+    if f["exp"] == "3plus":
+        rows = [r for r in rows if allocate.exp_3plus(r["experience_text"])]
+    cats = {r["name_norm"]: r["category"] for r in g.con.execute("SELECT name_norm, category FROM companies")}
     cards, last = overview()
-    return render_template("dashboard.html", rows=rows, view=view, q=q, counts=counts, cards=cards, last=last,
-                           primary=current_primary(), searches=naukri_searches(),
-                           eligible_n=counts["shortlisted"])
+    return render_template("dashboard.html", rows=rows, view=view, q=f["q"], f=f, counts=counts, cards=cards, last=last,
+                           primary=current_primary(), searches=naukri_searches(), groups=allocate.group_counts(g.con),
+                           cats=cats, CATS=companies.CATEGORIES, STATUSES=STATUSES,
+                           unknown_cos=g.con.execute("SELECT COUNT(DISTINCT company_norm) FROM jobs j JOIN companies c "
+                                                     "ON c.name_norm=j.company_norm WHERE c.category='unknown' AND "
+                                                     "j.status IN ('Discovered','Shortlisted','Saved')").fetchone()[0])
 
 
 SEARCH_KEYWORDS = ["AI Engineer", "Generative AI Engineer", "AI ML Engineer", "Machine Learning Engineer",
                    "LLM Engineer", "Data Scientist"]
+# What each group asks Naukri for. Company type is NOT put in the link (its URL parameter is not verified);
+# you tick it in Naukri's left-hand "Company type" filter and the extension records which one you ticked.
+SEARCH_PLAN = [
+    ("foreign_mnc", "Foreign MNC", [3]),
+    ("indian_mnc", "Indian MNC", [1, 3, 7]),
+    ("established", "Corporate", [3, 7]),
+]
 
 
 def naukri_searches():
-    """Naukri search pages (Experience 3 yrs, Freshness 3 / 7 days) for you to open; the extension saves the cards."""
     kws = db.get_setting(g.con, "search_keywords") or SEARCH_KEYWORDS
-    out = []
-    for kw in kws:
-        slug = re.sub(r"[^a-z0-9]+", "-", kw.lower()).strip("-")
-        base = f"https://www.naukri.com/{slug}-jobs?k={quote(kw)}&experience=3"
-        out.append({"kw": kw, "d3": base + "&jobAge=3", "d7": base + "&jobAge=7"})
-    return out
+    plan = []
+    for group, naukri_type, ages in SEARCH_PLAN:
+        links = []
+        for kw in kws:
+            slug = re.sub(r"[^a-z0-9]+", "-", kw.lower()).strip("-")
+            base = f"https://www.naukri.com/{slug}-jobs?k={quote(kw)}&experience=3"
+            links.append({"kw": kw, "ages": [(a, base + f"&jobAge={a}") for a in ages]})
+        plan.append({"group": group, "label": allocate.GROUP_LABEL[group], "naukri_type": naukri_type,
+                     "target": allocate.TARGETS[group], "links": links})
+    return plan
+
+
+@app.route("/companies", methods=["GET", "POST"])
+def companies_page():
+    if request.method == "POST":
+        n = 0
+        for k, v in request.form.items():
+            if k.startswith("cat:") and v in companies.CATEGORIES:
+                key = k[4:]
+                cur = g.con.execute("SELECT category, source, display FROM companies WHERE name_norm=?", (key,)).fetchone()
+                if cur and cur["category"] != v and v != "unknown":
+                    g.con.execute("UPDATE companies SET category=?, source='manual', confidence='high', updated_at=? "
+                                  "WHERE name_norm=?", (v, db.now(), key))
+                    db.log(g.con, "company:classified", None, {"company": cur["display"], "category": v})
+                    n += 1
+        allocate.allocate(g.con)
+        g.con.commit()
+        flash(f"{n} company classification(s) saved; the 80-job lists were recalculated.")
+        return redirect(url_for("companies_page", show=request.args.get("show", "open")))
+    show = request.args.get("show", "open")
+    sql = ("SELECT c.*, COUNT(j.id) jobs, SUM(j.status IN ('Discovered','Shortlisted','Saved')) open_jobs "
+           "FROM companies c LEFT JOIN jobs j ON j.company_norm=c.name_norm GROUP BY c.name_norm ")
+    sql += {"open": "HAVING open_jobs>0 ", "unknown": "HAVING c.category='unknown' AND open_jobs>0 "}.get(show, "")
+    sql += "ORDER BY c.category='unknown' DESC, open_jobs DESC, c.display"
+    rows = g.con.execute(sql).fetchall()
+    return render_template("companies.html", rows=rows, show=show, CATS=companies.CATEGORIES)
+
+
+@app.route("/allocate", methods=["POST"])
+def allocate_now():
+    s = allocate.allocate(g.con)
+    g.con.commit()
+    flash(f"80-job lists recalculated: {s['total']['placed']} of {s['total']['target']} placed.")
+    return redirect(url_for("dashboard"))
 
 
 @app.route("/bulk", methods=["POST"])
@@ -522,17 +612,27 @@ def job_attach(jid):
     return redirect(url_for("job", jid=jid) + "#resume")
 
 
-CHECK_QUEUE = ("status IN ('Discovered','Shortlisted') AND bucket IN ('3d','7d') AND COALESCE(jd_source,'')!='naukri-page' "
-               "AND nk_score_html IS NULL AND url LIKE 'https://www.naukri.com/job-listings-%' "
-               "AND COALESCE(exp_ok,1)=1 AND COALESCE(skills_ok,1)=1")
-CHECK_ORDER = ("CASE bucket WHEN '3d' THEN 0 ELSE 1 END, CASE exp_ok WHEN 1 THEN 0 ELSE 1 END, "
-               "CASE early_applicant WHEN 'yes' THEN 0 ELSE 1 END, posted_date DESC, id")
+# Verification queue for the "Next job →" button. A job leaves the queue as soon as it is read once:
+# verified (both decisive ticks read) or unreadable (retried at most 3 times, not sooner than 2 hours).
+# So the same job is never opened twice in a row, and one bad page never blocks the queue.
+CHECK_QUEUE = ("status IN ('Discovered','Shortlisted','Saved') AND url LIKE 'https://www.naukri.com/job-listings-%' "
+               "AND (COALESCE(verify_state,'unverified')='unverified' OR (verify_state='unreadable' "
+               "AND COALESCE(verify_attempts,0)<3 AND COALESCE(last_attempt_at,'')<?)) "
+               "AND (target_group IS NOT NULL OR (bucket IN ('3d','7d') AND COALESCE(exp_ok,1)=1))")
+CHECK_ORDER = ("CASE target_group WHEN 'foreign_mnc' THEN 0 WHEN 'indian_mnc' THEN 1 WHEN 'established' THEN 2 "
+               "ELSE 3 END, group_rank, CASE bucket WHEN '3d' THEN 0 ELSE 1 END, "
+               "CASE verify_state WHEN 'unreadable' THEN 1 ELSE 0 END, posted_date DESC, id")
+
+
+def _retry_cutoff():
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).replace(microsecond=0).isoformat()
 
 
 def next_to_check(exclude_id=None):
+    args = (_retry_cutoff(), exclude_id or -1)
     r = g.con.execute(f"SELECT id, url, title, company FROM jobs WHERE {CHECK_QUEUE} AND id!=? ORDER BY {CHECK_ORDER} LIMIT 1",
-                      (exclude_id or -1,)).fetchone()
-    n = g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {CHECK_QUEUE} AND id!=?", (exclude_id or -1,)).fetchone()[0]
+                      args).fetchone()
+    n = g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {CHECK_QUEUE} AND id!=?", args).fetchone()[0]
     return r, n
 
 
@@ -566,6 +666,9 @@ def api_capture():
     if not job.get("title"):
         return {"error": "Could not read the job title on this page."}, 400
     applied_on_page = bool(d.get("applied")) or bool(job.get("_applied"))
+    tick_log = {"ticks": str(d.get("ticks", ""))[:3000]}
+    if d.get("diag"):
+        tick_log["diag"] = str(d.get("diag"))[:6000]
     jid, outcome = jobsmod.add_job(g.con, job)
     a = jobsmod.rescore(g.con, jid)
     if applied_on_page:
@@ -575,14 +678,33 @@ def api_capture():
                                       db.ist_now().strftime("%d-%m-%Y %H:%M IST") + ")")
         outcome = "already_applied"
     r = job_or_404(jid)
-    if r["eligible"] and r["status"] == "Discovered" and r["bucket"] in ("3d", "7d"):
+    # Record this reading attempt. Both decisive ticks read -> verified; otherwise NOT VERIFIED (unreadable),
+    # which is never shown as "does not match" and leaves the queue so "Next job" moves on.
+    verified = r["nk_keyskills"] is not None and r["nk_experience"] is not None
+    g.con.execute("UPDATE jobs SET verify_attempts=COALESCE(verify_attempts,0)+1, last_attempt_at=?, "
+                  "verify_state=CASE WHEN ? THEN 'verified' ELSE 'unreadable' END WHERE id=?",
+                  (db.now(), 1 if verified else 0, jid))
+    if verified and r["eligible"] and r["status"] == "Discovered" and r["bucket"] in ("3d", "7d"):
         db.set_status(g.con, jid, "Shortlisted", "eligible by Naukri job match score")
-        r = job_or_404(jid)
-    db.log(g.con, "check:captured", jid, {"outcome": outcome, "keyskills": r["nk_keyskills"], "exp": r["nk_experience"]})
+    if verified and not r["eligible"] and r["status"] == "Shortlisted":
+        db.set_status(g.con, jid, "Discovered", "not eligible by Naukri job match score")
+    allocate.allocate(g.con)
+    r = job_or_404(jid)
+    if outcome == "already_applied":
+        verdict = "already_applied"
+    elif not verified:
+        verdict = "not_verified"
+    else:
+        verdict = "match" if r["eligible"] else "no_match"
+    db.log(g.con, "check:captured", jid, dict(tick_log, outcome=outcome, verdict=verdict,
+                                              keyskills=r["nk_keyskills"], exp=r["nk_experience"]))
     g.con.commit()
     nxt, remaining = next_to_check(jid)
     return {
         "id": jid, "title": r["title"], "company": r["company"], "status": r["status"], "outcome": outcome,
+        "verdict": verdict, "verify_state": r["verify_state"],
+        "company_category": companies.CATEGORIES.get(companies.category_of(g.con, r["company"])),
+        "target_group": allocate.GROUP_LABEL.get(r["target_group"]),
         "eligible": bool(r["eligible"]), "match_pct": r["match_pct"], "app_method": r["app_method"],
         "naukri": {"Early Applicant": r["nk_early"], "Keyskills": r["nk_keyskills"], "Location": r["nk_location"],
                    "Work Experience": r["nk_experience"]},
@@ -595,13 +717,22 @@ def api_capture():
 
 @app.route("/api/capture_list", methods=["POST"])
 def api_capture_list():
-    """Called by the Chrome extension on a Naukri search-results page that YOU opened (e.g. freshness
-    3 days). Saves each job card as a lead; experience is checked now, Keyskills later on the job page."""
+    """Called by the Chrome extension on a Naukri search-results page that YOU opened. Saves each job card
+    as a lead. If you ticked exactly one Naukri "Company type" filter (Foreign MNC / Indian MNC / Startup /
+    Corporate), the companies on that page are classified with it (source: naukri-filter)."""
     key = config.secrets().get("CAPTURE_KEY")
     if not key or request.headers.get("X-Capture-Key") != key:
         return {"error": "Wrong or missing capture key – open the extension's Options and paste the key from Settings."}, 403
     d = request.get_json(force=True, silent=True) or {}
-    stats = {"new": 0, "known": 0, "already_applied": 0, "exp_mismatch": 0, "too_old": 0}
+    page = str(d.get("page_url", ""))[:1000]
+    m = re.search(r"[?&]jobAge=(\d+)", page)
+    freshness = int(m.group(1)) if m else None
+    types = [t for t in (d.get("company_types") or []) if isinstance(t, str)][:6]
+    cats = {companies.naukri_type_to_cat(t) for t in types} - {None}
+    page_cat = cats.pop() if len(cats) == 1 else None     # two ticked filters -> cannot tell which card is which
+    stats = {"new": 0, "known": 0, "already_applied": 0, "exp_mismatch": 0, "below_3_years": 0, "too_old": 0,
+             "company_type_filter": types, "classified_as": companies.CATEGORIES.get(page_cat) if page_cat else None,
+             "freshness_filter_days": freshness}
     for c in (d.get("cards") or [])[:120]:
         url = str(c.get("url", ""))[:600].split("?")[0]
         if not re.match(r"https://www\.naukri\.com/job-listings-.*\d{9,}$", url):
@@ -609,6 +740,11 @@ def api_capture_list():
         job = jobsmod.parse_search_card(url, str(c.get("title", ""))[:300], str(c.get("text", ""))[:3000])
         if not job["title"]:
             continue
+        job["search_freshness"] = freshness
+        if page_cat:
+            job["search_company_type"] = page_cat
+            if job.get("company"):
+                companies.upsert(g.con, job["company"], page_cat, "naukri-filter", "high")
         jid, outcome = jobsmod.add_job(g.con, job)
         if outcome in ("already_applied", "rejected_before"):
             stats["already_applied"] += 1
@@ -618,9 +754,13 @@ def api_capture_list():
         r = job_or_404(jid)
         if r["exp_ok"] == 0:
             stats["exp_mismatch"] += 1
+        elif not allocate.exp_3plus(r["experience_text"]):
+            stats["below_3_years"] += 1
         elif r["bucket"] not in ("3d", "7d"):
             stats["too_old"] += 1
-    db.log(g.con, "check:search-page", None, stats)
+    companies.sync_jobs(g.con)
+    stats["allocation"] = allocate.allocate(g.con)
+    db.log(g.con, "check:search-page", None, dict(stats, page=page))
     g.con.commit()
     nxt, remaining = next_to_check()
     return dict(stats, next_url=nxt["url"] if nxt else None, remaining=remaining)

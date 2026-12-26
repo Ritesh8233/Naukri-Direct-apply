@@ -4,7 +4,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from . import db, matcher, profile as prof
+from . import companies, db, matcher, profile as prof
 
 JOB_ID_RE = re.compile(r"job-listings-([a-z0-9\-]*?)-?(\d{9,14})(?:\b|$)", re.I)
 ACTIVE_LIKE = ("Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied", "Failed")
@@ -53,7 +53,13 @@ def add_job(con, job, stats=None):
     ex = find_existing(con, job)
     if ex:
         # Naukri's own match ticks (from a captured page) always refresh, even for known jobs.
-        ticks = {k: job[k] for k in NAUKRI_TICKS if k in job}
+        # Only values actually read overwrite: a failed re-read never wipes ticks verified earlier.
+        ticks = {k: job[k] for k in NAUKRI_TICKS if job.get(k) not in (None, "")}
+        for k in ("posted_text", "search_freshness", "search_company_type"):
+            if job.get(k):
+                ticks[k] = job[k]
+        if job.get("posted_text") and job.get("posted_date"):
+            ticks["posted_date"] = job["posted_date"]   # Naukri's own "Posted: x days ago" beats the ID date
         if ticks and ex["status"] not in ("Applied", "Rejected"):
             con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in ticks)} WHERE id=?", (*ticks.values(), ex["id"]))
         if ex["status"] == "Applied":
@@ -73,6 +79,8 @@ def add_job(con, job, stats=None):
         for k in ("app_method", "early_applicant"):
             if job.get(k) and job[k] != "unknown" and ex[k] != job[k]:
                 upd[k] = job[k]
+        if "company" in upd:
+            upd["company_norm"] = companies.ensure(con, upd["company"]) or ""
         if upd:
             upd["updated_at"] = db.now()
             con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in upd)} WHERE id=?", (*upd.values(), ex["id"]))
@@ -98,7 +106,9 @@ def add_job(con, job, stats=None):
                 app_method=job.get("app_method", "unknown"), company_apply_url=job.get("company_apply_url", ""),
                 early_applicant=job.get("early_applicant", "unknown"), fingerprint=fp,
                 duplicate_of=dup["id"] if dup else None, status=status, updated_at=db.now(),
-                notes=job.get("notes", ""), **{k: job.get(k) for k in NAUKRI_TICKS})
+                notes=job.get("notes", ""), company_norm=companies.ensure(con, job.get("company", "")) or "",
+                posted_text=job.get("posted_text"), search_freshness=job.get("search_freshness"),
+                search_company_type=job.get("search_company_type"), **{k: job.get(k) for k in NAUKRI_TICKS})
     cur = con.execute(f"INSERT INTO jobs({', '.join(cols)}) VALUES({', '.join('?' * len(cols))})", tuple(cols.values()))
     jid = cur.lastrowid
     db.log(con, "job:discovered", jid, {"source": cols["source"], "duplicate_of": cols["duplicate_of"]})
@@ -181,10 +191,19 @@ def rescore(con, job_id, p=None):
     if not a["eligible"]:
         a["overall"] = min(a["overall"], 40)  # never show a high % for a job that is not eligible
     if any(v is not None for v in nk.values()):
+        no = [n for n, k in (("Keyskills", "skills"), ("Work Experience", "experience")) if nk[k] == 0]
+        unk = [n for n, k in (("Keyskills", "skills"), ("Work Experience", "experience")) if nk[k] is None]
         a["reason"] = ("Eligible by Naukri's job match score (Keyskills ✓, Work Experience ✓)." if a["eligible"] else
-                       "Not eligible by Naukri's job match score: " +
-                       ", ".join(n for n, k in (("Keyskills", "skills"), ("Work Experience", "experience"))
-                                 if a[k]["ok"] != 1) + " not matched.") + " Resume-based view: " + a["reason"]
+                       ("Not eligible by Naukri's job match score: " + ", ".join(no) + " ✗." if no else
+                        "NOT VERIFIED: Naukri's " + ", ".join(unk) + " tick could not be read.")
+                       ) + " Resume-based view: " + a["reason"]
+    # MATCH / NOT MATCH come only from Naukri's two decisive ticks; anything missing = NOT VERIFIED.
+    if nk["skills"] is not None and nk["experience"] is not None:
+        con.execute("UPDATE jobs SET verify_state='verified', verified_at=COALESCE(verified_at, ?) WHERE id=?",
+                    (db.now(), job_id))
+        a["verify_state"] = "verified"
+    else:
+        a["verify_state"] = row["verify_state"] if row["verify_state"] == "unreadable" else "unverified"
     age = age_days(row)
     bucket = "3d" if age is not None and age <= 3 else ("7d" if age is not None and age <= 7 else "old")
     con.execute("UPDATE jobs SET match_json=?, match_pct=?, skills_ok=?, exp_ok=?, loc_ok=?, eligible=?, bucket=?, "
@@ -211,6 +230,9 @@ def parse_match_score(score_html, ticks_json=None):
             for label, info in json.loads(ticks_json).items():
                 col = NK_LABELS.get(label.strip().lower())
                 if not col:
+                    continue
+                if isinstance(info, dict) and info.get("v") in (0, 1):  # decided in the browser (extension 1.2+)
+                    out[col] = int(info["v"])
                     continue
                 s = json.dumps(info)
                 rgb = re.search(r"rgb\((\d+),\s*(\d+),\s*(\d+)", s)
@@ -270,6 +292,7 @@ def parse_capture(url, h1, text, score_html="", ticks_json=""):
     posted = re.search(r"Posted:\s*([^\n|]+)", t, re.I)
     if posted:
         job["posted_date"] = _relative_date(posted.group(1))
+        job["posted_text"] = posted.group(1).strip()[:40]
     # Company: Naukri shows it on the line just under the title.
     if job["title"] and job["title"] in lines:
         i = lines.index(job["title"])
@@ -329,6 +352,7 @@ def parse_search_card(url, title, text):
     for cand in lines:
         if len(cand) < 25 and POSTED_RE.search(cand):
             job["posted_date"] = _relative_date(cand)
+            job["posted_text"] = cand.strip()[:40]
             break
     return job
 

@@ -7,9 +7,9 @@ import sys
 import traceback
 from email.mime.text import MIMEText
 
-from . import config, db, ingest_email, jobs, profile as prof
+from . import allocate, companies, config, db, ingest_email, jobs, profile as prof
 
-TARGET = 50
+TARGET = 80  # eligible jobs kept on "Eligible jobs" (same daily total as the three groups)
 
 
 def run(send_email=True):
@@ -40,6 +40,12 @@ def run(send_email=True):
     rows = con.execute("SELECT id FROM jobs WHERE status NOT IN (?,?,?)", db.TERMINAL).fetchall()
     for r in rows:
         jobs.rescore(con, r["id"], p)
+    con.commit()
+
+    # 2b. Companies + the daily 80-job lists (30 Foreign MNC / 30 Indian MNC / 20 established)
+    companies.seed(con)
+    companies.sync_jobs(con)
+    stats["allocation"] = allocate.allocate(con)
     con.commit()
 
     # 3. Shortlist: Past 3 Days first; Past 7 Days only to top up to 50. Never relax the criteria.
@@ -106,8 +112,18 @@ def build_report(con, stats, errors, n3, n7):
     lines += [f"   - {e}" for e in errors] or ["   - none"]
     top = con.execute("SELECT company,title,location,match_pct,bucket FROM jobs WHERE status='Shortlisted' "
                       "ORDER BY match_pct DESC LIMIT 10").fetchall()
+    gc = allocate.group_counts(con)
+    lines += ["", "Daily 80-job target (found / verified on Naukri / eligible):"]
+    for k in ("foreign_mnc", "indian_mnc", "established", "total"):
+        x = gc[k]
+        lines.append(f"   {x['label']:<24} {x['discovered']:>3} of {x['target']:<3} found · {x['verified']:>3} verified · "
+                     f"{x['eligible']:>3} eligible")
+    unk = c("SELECT COUNT(DISTINCT j.company_norm) FROM jobs j JOIN companies k ON k.name_norm=j.company_norm "
+            "WHERE k.category='unknown' AND j.status IN ('Discovered','Shortlisted','Saved')")
+    if unk:
+        lines.append(f"   {unk} compan(ies) still need a type (Dashboard → Companies) before their jobs can be placed.")
     if top:
-        lines += ["", "Top shortlisted:"]
+        lines += ["", "Top eligible (verified on Naukri):"]
         lines += [f"   {r['match_pct']:>3}%  {r['title']} – {r['company']} ({r['location'] or '?'}) [{r['bucket']}]" for r in top]
     lines += ["", "Nothing is submitted without your approval. Open the dashboard to review."]
     return "\n".join(lines)

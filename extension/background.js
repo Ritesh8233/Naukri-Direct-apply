@@ -27,3 +27,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 });
 
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
+
+// Self-update: when the files in C:\Ritesh8233\Naukri-Direct-apply\extension change (new version in
+// manifest.json), reload the extension automatically – no more clicking ↻ on chrome://extensions.
+async function selfUpdate() {
+  try {
+    const r = await fetch(chrome.runtime.getURL("manifest.json") + "?t=" + Date.now(), { cache: "no-store" });
+    const disk = await r.json();
+    if (disk.version && disk.version !== chrome.runtime.getManifest().version) chrome.runtime.reload();
+  } catch (e) { /* keep running the current version */ }
+}
+chrome.runtime.onMessage.addListener((msg) => { if (msg && msg.type) setTimeout(selfUpdate, 1500); return false; });
+chrome.runtime.onStartup.addListener(selfUpdate);
