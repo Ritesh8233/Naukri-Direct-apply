@@ -15,9 +15,19 @@
   <form method="post" action="/run-now" style="margin-left:auto"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn">Run cycle now</button></form>
 </div>
 
+<div class="panel">
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <b>Step 1 · Find jobs on Naukri</b>
+    <span class="small muted">{{ eligible_n }} / 50 eligible so far. Open the <b>3 days</b> searches first; use <b>7 days</b> only if you are still under 50. The extension saves every job card on the page (scroll down / next page to save more).</span>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+    {% for s in searches %}<span class="small" style="border:1px solid #d5dbe6;border-radius:8px;padding:4px 8px">{{ s.kw }}:
+      <a href="{{ s.d3 }}" target="_blank" rel="noopener"><b>3 days ↗</b></a>{% if eligible_n < 50 %} · <a href="{{ s.d7 }}" target="_blank" rel="noopener">7 days ↗</a>{% endif %}</span>{% endfor %}
+  </div>
+</div>
 {% if counts['needs_jd'] %}
 <div class="panel" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-  <b>{{ counts['needs_jd'] }} recent job(s) need Naukri's ✓/✗.</b>
+  <b>Step 2 · {{ counts['needs_jd'] }} job(s) not yet checked on Naukri</b> <span class="small muted">(not shown as eligible until Naukri's own ticks are read — already-applied jobs are removed automatically when the page shows “Applied”)</span>
   <a class="btn p" href="/check/start" target="_blank" rel="noopener">Start checking on Naukri ↗</a>
   <span class="small muted">Opens the first job in your Chrome; the Career Manager extension reads Naukri's ticks and shows a “Next job →” bar. <a href="/settings#extension">Set up the extension</a></span>
 </div>

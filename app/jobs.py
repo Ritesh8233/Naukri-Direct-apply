@@ -269,9 +269,15 @@ def parse_capture(url, h1, text, score_html="", ticks_json=""):
             if not re.search(r"\d+\s*(-|–)\s*\d+\s*yrs|reviews|^\d(\.\d)?$|₹|not disclosed", cand, re.I):
                 job["company"] = cand
                 break
+    # Already applied (by you or by Naukri's Neo agent): Naukri swaps the Apply button for a green "Applied".
+    for i, l in enumerate(lines):
+        if l.lower().startswith("posted:"):
+            if any(re.fullmatch(r"(already\s+)?applied", x, re.I) for x in lines[i:i + 6]):
+                job["_applied"] = True
+            break
     # Location: first city line just under the title (the sidebar lists other jobs' cities further down).
     start = lines.index(job["title"]) if job["title"] in lines else 0
-    city_re = re.compile(r"(?<![A-Za-z])(" + "|".join(re.escape(c) for c in matcher.CITIES) + r")(?![A-Za-z])", re.I)
+    city_re = _city_re()
     for cand in lines[start:start + 14]:
         if city_re.search(cand) and len(cand) < 120:
             job["location"] = cand.strip(" ,|")
@@ -281,6 +287,41 @@ def parse_capture(url, h1, text, score_html="", ticks_json=""):
         job["key_skills"] = ", ".join(l.strip() for l in ks.group(1).splitlines() if 0 < len(l.strip()) < 40)[:1500]
     jd = re.search(r"Job description\s*\n(.+?)(?:\n\s*(?:About company|Company Info|Similar jobs)|$)", t, re.I | re.S)
     job["jd"] = (jd.group(1) if jd else t)[:20000].strip()
+    return job
+
+
+def _city_re():
+    return re.compile(r"(?<![A-Za-z])(" + "|".join(re.escape(c) for c in matcher.CITIES) + r")(?![A-Za-z])", re.I)
+
+
+POSTED_RE = re.compile(r"(\d+\+?\s*days?\s*ago|today|just now|few hours? ago|\d+\s*hours?\s*ago)", re.I)
+
+
+def parse_search_card(url, title, text):
+    """One job card from a Naukri search-results page that YOU opened. Only what the card shows:
+    title, company, experience, location, posted date. Skills are NOT guessed from the card –
+    Naukri's own ticks on the job page decide that."""
+    lines = [l.strip() for l in (text or "").splitlines() if l.strip()]
+    title = (title or "").strip()
+    job = {"url": url, "naukri_job_id": naukri_id(url), "title": title, "source": "search",
+           "jd_source": "naukri-search"}
+    m = matcher.EXP_RANGE.search(text or "")
+    if m:
+        job["experience_text"] = m.group(0)
+    start = lines.index(title) + 1 if title in lines else 0
+    for cand in lines[start:start + 4]:
+        if not re.search(r"\d+\s*(-|–)\s*\d+\s*yrs|reviews?$|^\d(\.\d)?$|₹|not disclosed|^\d+$", cand, re.I):
+            job["company"] = cand
+            break
+    city_re = _city_re()
+    for cand in lines[start:]:
+        if city_re.search(cand) and len(cand) < 120:
+            job["location"] = cand.strip(" ,|")
+            break
+    for cand in lines:
+        if len(cand) < 25 and POSTED_RE.search(cand):
+            job["posted_date"] = _relative_date(cand)
+            break
     return job
 
 

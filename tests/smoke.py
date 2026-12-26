@@ -227,5 +227,39 @@ assert res["eligible"] is True and res["status"] in ("Shortlisted", "Pending App
 print("re-check with Keyskills ✓ ->", res["status"])
 assert c.get("/check/start").status_code == 302
 
+# ---- job page showing Naukri's green "Applied" (user screenshot, Talent Join) -> recorded Applied, never listed ----
+TJ = "https://www.naukri.com/job-listings-ai-engineer-talent-join-bengaluru-0-to-5-years-231226030918"
+
+for applied_flag in (False, True):  # text fallback (bookmarklet) and the extension's DOM flag
+    url = TJ if not applied_flag else TJ.replace("231226030918", "231226020110")
+    r = api.post("/api/capture", headers={"X-Capture-Key": "ck"}, json={
+        "url": url, "h1": "AI Engineer", "ticks": TK_OK, "score": "<div>Job match score</div>", "applied": applied_flag,
+        "text": "AI Engineer\nTalent Join\n4.0\n8 Reviews\n0 - 5 years\n9-15 Lacs P.A.\nRemote\nHiring office located in Bengaluru\n"
+                "Send me jobs like this\nPosted: 2 days ago\nOpenings: 1\nApplicants: 100+\n" + ("Apply" if applied_flag else "Applied") +
+                "\nJob highlights\n3+ years in AI/ML with Voice AI, LLMs, Python\nJob description\nPython LLM RAG\nKey Skills\nPython\nLLM\nAbout company\nx"})
+    res = r.get_json()
+    assert res["outcome"] == "already_applied" and res["status"] == "Applied" and res["eligible"] in (True, False), res
+    row = con2.execute("SELECT status FROM jobs WHERE url LIKE ?", ("%" + url[-12:],)).fetchone()
+    assert row["status"] == "Applied"
+    assert url not in c.get("/?view=shortlisted").data.decode() and url not in c.get("/?view=needs_jd").data.decode()
+print("Applied on Naukri page -> recorded Applied, hidden from lists")
+
+# ---- search-results page cards (Freshness 3 days) ----
+cards = [
+    {"url": "https://www.naukri.com/job-listings-genai-engineer-acme-pune-3-to-6-years-241226111111?src=srp", "title": "GenAI Engineer",
+     "text": "GenAI Engineer\nAcme AI\n3.9\n120 Reviews\n3-6 Yrs\nNot disclosed\nPune\nBuild LLM apps\nPython\nLLM\n2 Days Ago\nSave"},
+    {"url": "https://www.naukri.com/job-listings-lead-ml-engineer-big-co-mumbai-8-to-12-years-241226222222", "title": "Lead ML Engineer",
+     "text": "Lead ML Engineer\nBig Co\n8-12 Yrs\nMumbai\n1 Day Ago"},
+    {"url": TJ, "title": "AI Engineer", "text": "AI Engineer\nTalent Join\n0-5 Yrs\nRemote\n2 Days Ago"},
+]
+r = api.post("/api/capture_list", headers={"X-Capture-Key": "ck"}, json={"page_url": "https://www.naukri.com/ai-engineer-jobs?jobAge=3", "cards": cards})
+res = r.get_json()
+print("capture_list:", res)
+assert res["new"] == 2 and res["already_applied"] == 1 and res["exp_mismatch"] == 1, res
+g1 = con2.execute("SELECT * FROM jobs WHERE naukri_job_id='241226111111'").fetchone()
+assert g1["company"] == "Acme AI" and g1["location"] == "Pune" and g1["exp_ok"] == 1 and g1["skills_ok"] is None and g1["status"] == "Discovered"
+assert "GenAI Engineer" in c.get("/?view=needs_jd").data.decode()
+assert "jobAge=3" in c.get("/").data.decode()
+
 print(cycle.run(send_email=False))
 print("SMOKE OK")

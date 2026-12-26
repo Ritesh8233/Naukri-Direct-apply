@@ -10,6 +10,7 @@ import secrets as pysecrets
 import subprocess
 import sys
 from functools import wraps
+from urllib.parse import quote
 
 from flask import (Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for)
 from werkzeug.security import check_password_hash
@@ -31,7 +32,7 @@ VIEWS = {
     "approved": ("Approved – apply now", "status IN ('Approved','Submitting')"),
     "applied": ("Applied", "status='Applied'"),
     "failed": ("Failed", "status='Failed'"),
-    "needs_jd": ("Check on Naukri (ticks needed)",
+    "needs_jd": ("Not yet checked on Naukri",
                  "status='Discovered' AND bucket IN ('3d','7d') AND (skills_ok IS NULL OR exp_ok IS NULL) "
                  "AND COALESCE(skills_ok,1)=1 AND COALESCE(exp_ok,1)=1"),
     "ineligible": ("Not eligible", "status='Discovered' AND (skills_ok=0 OR exp_ok=0)"),
@@ -47,7 +48,7 @@ VIEWS = {
 @app.before_request
 def _open():
     g.con = db.connect()
-    if request.endpoint in ("login", "static", "capture", "health", "api_capture"):
+    if request.endpoint in ("login", "static", "capture", "health", "api_capture", "api_capture_list"):
         return
     if not session.get("ok"):
         return redirect(url_for("login", next=request.path))
@@ -168,7 +169,23 @@ def dashboard():
                          args).fetchall()
     cards, last = overview()
     return render_template("dashboard.html", rows=rows, view=view, q=q, counts=counts, cards=cards, last=last,
-                           primary=current_primary())
+                           primary=current_primary(), searches=naukri_searches(),
+                           eligible_n=counts["shortlisted"])
+
+
+SEARCH_KEYWORDS = ["AI Engineer", "Generative AI Engineer", "AI ML Engineer", "Machine Learning Engineer",
+                   "LLM Engineer", "Data Scientist"]
+
+
+def naukri_searches():
+    """Naukri search pages (Experience 3 yrs, Freshness 3 / 7 days) for you to open; the extension saves the cards."""
+    kws = db.get_setting(g.con, "search_keywords") or SEARCH_KEYWORDS
+    out = []
+    for kw in kws:
+        slug = re.sub(r"[^a-z0-9]+", "-", kw.lower()).strip("-")
+        base = f"https://www.naukri.com/{slug}-jobs?k={quote(kw)}&experience=3"
+        out.append({"kw": kw, "d3": base + "&jobAge=3", "d7": base + "&jobAge=7"})
+    return out
 
 
 @app.route("/bulk", methods=["POST"])
@@ -548,8 +565,15 @@ def api_capture():
         job["company_apply_url"] = ah
     if not job.get("title"):
         return {"error": "Could not read the job title on this page."}, 400
+    applied_on_page = bool(d.get("applied")) or bool(job.get("_applied"))
     jid, outcome = jobsmod.add_job(g.con, job)
     a = jobsmod.rescore(g.con, jid)
+    if applied_on_page:
+        # Naukri shows "Applied" for this job (you or Naukri's Neo agent applied): never list or apply again.
+        jobsmod.mark_applied_external(g.con, dict(job, url=url),
+                                      "Naukri job page shows 'Applied' (seen in your browser " +
+                                      db.ist_now().strftime("%d-%m-%Y %H:%M IST") + ")")
+        outcome = "already_applied"
     r = job_or_404(jid)
     if r["eligible"] and r["status"] == "Discovered" and r["bucket"] in ("3d", "7d"):
         db.set_status(g.con, jid, "Shortlisted", "eligible by Naukri job match score")
@@ -567,6 +591,39 @@ def api_capture():
         "next_url": nxt["url"] if nxt else None, "next_title": f'{nxt["title"]} – {nxt["company"]}' if nxt else None,
         "remaining": remaining,
     }
+
+
+@app.route("/api/capture_list", methods=["POST"])
+def api_capture_list():
+    """Called by the Chrome extension on a Naukri search-results page that YOU opened (e.g. freshness
+    3 days). Saves each job card as a lead; experience is checked now, Keyskills later on the job page."""
+    key = config.secrets().get("CAPTURE_KEY")
+    if not key or request.headers.get("X-Capture-Key") != key:
+        return {"error": "Wrong or missing capture key – open the extension's Options and paste the key from Settings."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    stats = {"new": 0, "known": 0, "already_applied": 0, "exp_mismatch": 0, "too_old": 0}
+    for c in (d.get("cards") or [])[:120]:
+        url = str(c.get("url", ""))[:600].split("?")[0]
+        if not re.match(r"https://www\.naukri\.com/job-listings-.*\d{9,}$", url):
+            continue
+        job = jobsmod.parse_search_card(url, str(c.get("title", ""))[:300], str(c.get("text", ""))[:3000])
+        if not job["title"]:
+            continue
+        jid, outcome = jobsmod.add_job(g.con, job)
+        if outcome in ("already_applied", "rejected_before"):
+            stats["already_applied"] += 1
+            continue
+        stats["new" if outcome == "new" else "known"] += 1
+        jobsmod.rescore(g.con, jid)
+        r = job_or_404(jid)
+        if r["exp_ok"] == 0:
+            stats["exp_mismatch"] += 1
+        elif r["bucket"] not in ("3d", "7d"):
+            stats["too_old"] += 1
+    db.log(g.con, "check:search-page", None, stats)
+    g.con.commit()
+    nxt, remaining = next_to_check()
+    return dict(stats, next_url=nxt["url"] if nxt else None, remaining=remaining)
 
 
 @app.route("/capture", methods=["POST"])

@@ -27,6 +27,19 @@
     return T;
   }
 
+  // Naukri replaces the Apply button with a green "Applied" once you (or Naukri's Neo agent) applied.
+  // Look only in the job's own header box (the one holding the title and "Posted:"), not the sidebar.
+  function appliedOnPage(h1) {
+    let scope = h1;
+    for (let i = 0; i < 10 && scope && scope.parentElement; i++) {
+      scope = scope.parentElement;
+      if (/Posted:/i.test(scope.innerText || "")) break;
+    }
+    if (!scope) return false;
+    return [...scope.querySelectorAll("button,a,span,div")].some(e =>
+      e.children.length <= 1 && /^\s*(already\s+)?applied\s*$/i.test(e.innerText || ""));
+  }
+
   function applyHref() {
     const b = [...document.querySelectorAll("a,button")].find(e => /^\s*apply on company site\s*$/i.test(e.innerText || ""));
     return b ? ((b.closest("a") || {}).href || b.getAttribute("data-href") || "") : "";
@@ -86,16 +99,66 @@
         text: document.body.innerText.slice(0, 60000),
         score: box ? box.outerHTML.slice(0, 8000) : "",
         ticks: JSON.stringify(readTicks(box)),
-        apply_href: applyHref()
+        apply_href: applyHref(),
+        applied: h1 ? appliedOnPage(h1) : false
       }
     }, show);
   }
 
+  // ---------- search-results pages (e.g. Freshness: Last 3 days) ----------
+  const JOB_HREF = /naukri\.com\/job-listings-[^?#]*?(\d{9,})(?:[?#]|$)/;
+  const jobIdOf = href => (href.match(JOB_HREF) || [])[1];
+
+  function cardOf(a) {
+    // Biggest ancestor that still holds only this one job: that's its card.
+    let el = a;
+    while (el.parentElement && el.parentElement !== document.body) {
+      const ids = new Set([...el.parentElement.querySelectorAll("a[href*='job-listings-']")].map(x => jobIdOf(x.href)).filter(Boolean));
+      if (ids.size > 1) break;
+      el = el.parentElement;
+    }
+    return el;
+  }
+
+  function readCards() {
+    const seen = new Map();
+    document.querySelectorAll("a[href*='job-listings-']").forEach(a => {
+      const id = jobIdOf(a.href);
+      if (!id || seen.has(id) || a.closest("#cm-banner")) return;
+      const title = (a.innerText || "").trim();
+      if (!title || title.length > 200) return;
+      const card = cardOf(a);
+      seen.set(id, { url: a.href.split(/[?#]/)[0], title, text: (card.innerText || "").slice(0, 3000) });
+    });
+    return [...seen.values()];
+  }
+
+  let lastListKey = "";
+  function checkSearch() {
+    const cards = readCards();
+    const key = location.href + "|" + cards.length;
+    if (!cards.length || key === lastListKey) return;
+    lastListKey = key;
+    chrome.runtime.sendMessage({ type: "capture_list", data: { page_url: location.href, cards } }, res => {
+      if (!res || res.paused) return;
+      if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)} <span data-close style="margin-left:auto;cursor:pointer;font-weight:700">✕</span>`, "warn"); return; }
+      banner(`<b>Career Manager</b> saved ${cards.length} job cards from this page: <b>${res.new} new</b>, ${res.known} already known, ` +
+        `${res.already_applied} already applied (skipped), ${res.exp_mismatch} experience doesn't match` +
+        (res.too_old ? `, ${res.too_old} older than 7 days` : "") +
+        `. <span style="opacity:.75">Scroll / next page to save more.</span><span style="margin-left:auto"></span>` +
+        (res.next_url ? btn(`Check jobs on Naukri → (${res.remaining})`, res.next_url, true) : "<b>Nothing to check</b>") +
+        `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, "info");
+    });
+  }
+
   function check() {
-    if (location.href === lastUrl) return;
-    if (!/naukri\.com\/job-listings-/.test(location.href)) return;
-    lastUrl = location.href;
-    capture(0);
+    if (/naukri\.com\/job-listings-/.test(location.href)) {
+      if (location.href === lastUrl) return;
+      lastUrl = location.href;
+      capture(0);
+    } else if (/naukri\.com\/[^/?#]*-jobs/.test(location.href)) {
+      checkSearch();
+    }
   }
   check();
   setInterval(check, 1000); // Naukri can switch jobs without a full page load
