@@ -40,12 +40,13 @@ def _total_years():
 
 
 def exp_fits(text, have=None):
-    """Experience asked must allow ~3 years and must not demand 5+ years.
-    '3-8 Yrs' yes · '2-7' yes · '2-5' yes · '3-7' yes · '0-2' no · '5-10' no · unknown -> no."""
+    """Experience asked must include YOUR experience (about 3.4 years) and must not demand 5+ years.
+    '3-8 Yrs' yes · '2-7' yes · '2-5' yes · '3-7' yes · '2-4' yes · '0-3' no (Naukri shows ✗ Work Experience) ·
+    '0-2' no · '5-10' no · unknown -> no."""
     lo, hi = matcher.parse_experience(text or "")
     if lo is None:
         return False
-    if hi is not None and hi < 3:
+    if hi is not None and hi < (have if have is not None else _total_years()):
         return False
     return lo < 5
 
@@ -75,7 +76,7 @@ def _candidates(con, have):
         cat = companies.category_of(con, r["company"])
         if cat not in TARGETS:
             continue
-        if not role_ok(r["title"]) or not exp_fits(r["experience_text"]) or not title_ok(r["title"], r["experience_text"], have):
+        if not role_ok(r["title"]) or not exp_fits(r["experience_text"], have) or not title_ok(r["title"], r["experience_text"], have):
             continue
         age = jobsmod.age_days(r)
         if age is None or age > TIERS[-1]:

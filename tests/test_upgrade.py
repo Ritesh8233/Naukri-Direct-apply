@@ -117,13 +117,13 @@ ok("7. startups, other corporates and unknown companies are not in the two secti
 
 reset()
 E = {e: mk(f"Exp{i}", "foreign_mnc", 1, exp=e) for i, e in enumerate(
-    ["3-8 Yrs", "2-7 Yrs", "2-5 Yrs", "3-7 Yrs", "0-2 Yrs", "5-10 Yrs", "6-9 Yrs", "8-12 Yrs"])}
+    ["3-8 Yrs", "2-7 Yrs", "2-5 Yrs", "3-7 Yrs", "2-4 Yrs", "0-2 Yrs", "0-3 Yrs", "1-3 Yrs", "5-10 Yrs", "6-9 Yrs", "8-12 Yrs"])}
 allocate.allocate(con)
 g1 = set(group("foreign_mnc"))
-assert all(E[e] in g1 for e in ("3-8 Yrs", "2-7 Yrs", "2-5 Yrs", "3-7 Yrs"))
+assert all(E[e] in g1 for e in ("3-8 Yrs", "2-7 Yrs", "2-5 Yrs", "3-7 Yrs", "2-4 Yrs"))
 ok("8. experience 3-8 / 2-7 / 2-5 / 3-7 accepted")
-assert not g1 & {E[e] for e in ("0-2 Yrs", "5-10 Yrs", "6-9 Yrs", "8-12 Yrs")}
-ok("9. experience 0-2 and 5+ years excluded")
+assert not g1 & {E[e] for e in ("0-2 Yrs", "0-3 Yrs", "1-3 Yrs", "5-10 Yrs", "6-9 Yrs", "8-12 Yrs")}
+ok("9. experience 0-2, 0-3, 1-3 (below your 3.4 yrs) and 5+ years excluded")
 
 reset()
 s1 = mk("ForS1", "foreign_mnc", 1, title="Senior Data Scientist", exp="3-6 Yrs")
