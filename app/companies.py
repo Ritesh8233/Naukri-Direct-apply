@@ -20,7 +20,7 @@ CATEGORIES = {
     "startup": "Startup",
     "unknown": "Unknown / needs review",
 }
-SOURCE_RANK = {"manual": 3, "naukri-filter": 2, "seed": 1, "auto": 0}
+SOURCE_RANK = {"manual": 3, "naukri-tag": 2, "naukri-filter": 2, "seed": 1, "auto": 0}
 
 # Naukri's own "Company type" filter labels -> our categories
 NAUKRI_TYPES = {"foreign mnc": "foreign_mnc", "indian mnc": "indian_mnc", "startup": "startup",
@@ -129,3 +129,10 @@ def sync_jobs(con):
     """Fill jobs.company_norm for every job and register unknown companies for review."""
     for r in con.execute("SELECT id, company FROM jobs WHERE company_norm IS NULL OR company_norm=''").fetchall():
         con.execute("UPDATE jobs SET company_norm=? WHERE id=?", (ensure(con, r["company"]) or "", r["id"]))
+
+
+def tag_in(lines):
+    """Naukri prints the company type as a chip on job cards / pages ('Foreign MNC', 'Indian MNC',
+    'Startup', 'Corporate'). Returns our category if exactly one such chip is present."""
+    found = {NAUKRI_TYPES[l.strip().lower()] for l in lines if l.strip().lower() in NAUKRI_TYPES}
+    return found.pop() if len(found) == 1 else None

@@ -665,6 +665,8 @@ def api_capture():
         job["company_apply_url"] = ah
     if not job.get("title"):
         return {"error": "Could not read the job title on this page."}, 400
+    if job.get("_type_tag") and job.get("company"):   # company-type chip on the job page
+        companies.upsert(g.con, job["company"], job["_type_tag"], "naukri-tag", "high")
     applied_on_page = bool(d.get("applied")) or bool(job.get("_applied"))
     tick_log = {"ticks": str(d.get("ticks", ""))[:3000]}
     if d.get("diag"):
@@ -745,6 +747,9 @@ def api_capture_list():
             job["search_company_type"] = page_cat
             if job.get("company"):
                 companies.upsert(g.con, job["company"], page_cat, "naukri-filter", "high")
+        if job.get("_type_tag") and job.get("company"):   # the card itself shows "Foreign MNC" etc.
+            companies.upsert(g.con, job["company"], job["_type_tag"], "naukri-tag", "high")
+            stats["tagged"] = stats.get("tagged", 0) + 1
         jid, outcome = jobsmod.add_job(g.con, job)
         if outcome in ("already_applied", "rejected_before"):
             stats["already_applied"] += 1

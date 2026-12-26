@@ -306,6 +306,7 @@ def parse_capture(url, h1, text, score_html="", ticks_json=""):
             if any(re.fullmatch(r"(already\s+)?applied", x, re.I) for x in lines[i:i + 6]):
                 job["_applied"] = True
             break
+    job["_type_tag"] = companies.tag_in(lines[lines.index(job["title"]):lines.index(job["title"]) + 14]) if job["title"] in lines else None
     # Location: first city line just under the title (the sidebar lists other jobs' cities further down).
     start = lines.index(job["title"]) if job["title"] in lines else 0
     city_re = _city_re()
@@ -336,6 +337,7 @@ def parse_search_card(url, title, text):
     title = (title or "").strip()
     job = {"url": url, "naukri_job_id": naukri_id(url), "title": title, "source": "search",
            "jd_source": "naukri-search"}
+    job["_type_tag"] = companies.tag_in(lines)
     m = matcher.EXP_RANGE.search(text or "")
     if m:
         job["experience_text"] = m.group(0)

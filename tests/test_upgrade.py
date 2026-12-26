@@ -221,6 +221,11 @@ r = api.post("/api/capture_list", headers=H, json={"page_url": "https://www.nauk
                                                    "company_types": ["Foreign MNC", "Startup"]}).get_json()
 assert r["classified_as"] is None
 ok("Naukri 'Company type' filter recorded only when exactly one type is ticked")
+card = [{"url": f"https://www.naukri.com/job-listings-data-scientist-acme-noida-4-to-6-years-{TODAY:%d%m%y}777001",
+         "title": "Data Scientist", "text": "Data Scientist\nAcme Analytics Pvt Ltd\n3.5+\nForeign MNC\nService\n4-6 Yrs\n8-13 Lacs P.A.\nNoida, Mumbai\n2 Days Ago"}]
+r = api.post("/api/capture_list", headers=H, json={"page_url": "https://www.naukri.com/x-jobs", "cards": card}).get_json()
+assert r.get("tagged") == 1 and companies.category_of(con, "Acme Analytics") == "foreign_mnc", r
+ok("company type read from Naukri's own 'Foreign MNC' chip on the card (no filter needed)")
 
 # 19. dashboard counts = database
 c = web.app.test_client()
