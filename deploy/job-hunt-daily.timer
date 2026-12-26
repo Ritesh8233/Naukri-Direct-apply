@@ -1,0 +1,10 @@
+[Unit]
+Description=Job Hunt daily cycle at 09:30 IST (report by 10:00 IST)
+
+[Timer]
+OnCalendar=*-*-* 09:30:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

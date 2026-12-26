@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% block title %}Add job{% endblock %}
+{% block body %}
+<div class="panel">
+<h2>{{ 'Check captured job' if job.capture_id else 'Add a job' }}</h2>
+<p class="muted small">{% if job.capture_id %}Captured from the page you opened. Correct anything that was read wrongly, then save.{% else %}Paste a job from Naukri or a company site. Duplicate and already-applied checks run on save.{% endif %}</p>
+<form method="post"><input type="hidden" name="_csrf" value="{{ csrf }}">
+  <input type="hidden" name="source" value="{{ job.source or 'manual' }}"><input type="hidden" name="capture_id" value="{{ job.capture_id or '' }}">
+  <div class="grid2">
+    <div><label>Job URL</label><input type="url" name="url" value="{{ job.url or '' }}"></div>
+    <div><label>Application method</label><select name="app_method">{% for k,v in [('unknown','Not set'),('direct','Naukri Direct Apply'),('company','Company website')] %}<option value="{{k}}" {{ 'selected' if job.app_method==k }}>{{v}}</option>{% endfor %}</select></div>
+    <div><label>Company</label><input type="text" name="company" value="{{ job.company or '' }}"></div>
+    <div><label>Title</label><input type="text" name="title" value="{{ job.title or '' }}"></div>
+    <div><label>Location</label><input type="text" name="location" value="{{ job.location or '' }}"></div>
+    <div><label>Experience</label><input type="text" name="experience_text" value="{{ job.experience_text or '' }}" placeholder="3-5 Yrs"></div>
+    <div><label>Salary</label><input type="text" name="salary" value="{{ job.salary or '' }}"></div>
+    <div><label>Employment type</label><input type="text" name="employment_type" value="{{ job.employment_type or '' }}"></div>
+    <div><label>Posted date</label><input type="date" name="posted_date" value="{{ job.posted_date or '' }}"></div>
+    <div><label>Early applicant</label><select name="early_applicant">{% for k,v in [('unknown','Unknown'),('yes','Yes'),('no','No')] %}<option value="{{k}}" {{ 'selected' if job.early_applicant==k }}>{{v}}</option>{% endfor %}</select></div>
+    <div><label>Company application URL</label><input type="url" name="company_apply_url" value="{{ job.company_apply_url or '' }}"></div>
+    <div><label>JD source</label><select name="jd_source">{% for k in ['naukri-page','company-site','naukri-email','manual'] %}<option {{ 'selected' if job.jd_source==k }}>{{k}}</option>{% endfor %}</select></div>
+  </div>
+  <label>Key skills</label><input type="text" name="key_skills" value="{{ job.key_skills or '' }}">
+  <label>Job description</label><textarea name="jd" style="min-height:300px">{{ job.jd or '' }}</textarea>
+  <p><button class="btn p">Save &amp; score</button></p>
+</form>
+</div>
+{% endblock %}

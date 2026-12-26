@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block title %}Reports{% endblock %}
+{% block body %}
+<div style="display:flex;align-items:center;gap:10px"><h2>Daily reports</h2>
+<form method="post" action="/run-now" style="margin-left:auto"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn">Run cycle now</button></form></div>
+<p class="muted small">The cycle runs every day at 09:30 IST on the server, and the report is emailed to you by about 10:00 IST.</p>
+{% for r in runs %}
+<div class="panel"><b>{{ r.finished|ist }} IST</b>
+  {% if r.errors %}<div class="warn small" style="margin:6px 0">{{ r.errors }}</div>{% endif %}
+  <pre>{{ r.report_text }}</pre></div>
+{% else %}<p class="muted">No runs yet.</p>{% endfor %}
+{% endblock %}

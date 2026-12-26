@@ -1,0 +1,8 @@
+{% extends "base.html" %}{% block title %}Audit log{% endblock %}
+{% block body %}
+<h2>Audit log</h2>
+<div class="scroll"><table>
+<tr><th>Time (IST)</th><th>Job</th><th>Action</th><th>Detail</th></tr>
+{% for e in rows %}<tr><td class="small" style="white-space:nowrap">{{ e.ts|ist }}</td><td>{% if e.job_id %}<a href="/job/{{ e.job_id }}">#{{ e.job_id }}</a>{% endif %}</td><td><b>{{ e.action }}</b></td><td class="small">{{ e.detail or '' }}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

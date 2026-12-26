@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% block title %}Primary resume{% endblock %}
+{% block body %}
+<div class="grid2">
+<div class="panel">
+  <h2>Daily Primary Resume status</h2>
+  {% if prim %}
+  <table>
+    <tr><td>Filename</td><td><b>{{ prim.filename }}</b> · <a href="/primary-file/{{ prim.id }}" target="_blank">view</a></td></tr>
+    <tr><td>Latest upload</td><td>{{ prim.uploaded_at|ist }}</td></tr>
+    <tr><td>Content verification</td><td>{% if prim.content_status=='verified' %}<span class="dot g">verified – same candidate profile</span>{% else %}<span class="dot x">content changed – needs your review</span>{% endif %}</td></tr>
+    <tr><td>Version (changes only when content changes)</td><td>v{{ prim.version }} · <span class="small muted">{{ prim.text_hash[:12] }}</span></td></tr>
+    <tr><td>Naukri profile resume</td><td>{% if prim.naukri_confirmed_at %}<span class="dot g">confirmed {{ prim.naukri_confirmed_at|ist }}</span>{% else %}<span class="dot u">not confirmed</span>{% endif %}
+      <div class="small muted">The agent cannot read your Naukri profile, so confirm here after you upload the same file to Naukri.</div></td></tr>
+    <tr><td>Agent master resume</td><td><span class="dot g">kept – never overwritten</span> ({{ rows|length }} upload(s) stored)</td></tr>
+    <tr><td>Note</td><td>{{ prim.note }}</td></tr>
+  </table>
+  <form method="post" style="margin-top:10px"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn ok" name="op" value="naukri_ok">My Naukri profile has this resume</button></form>
+  {% else %}<p class="warn">No Primary Resume uploaded yet.</p>{% endif %}
+</div>
+<div class="panel">
+  <h2>Upload today's file</h2>
+  <p class="small muted">Upload the same file you put on Naukri (e.g. Ritesh_Suryawanshi_27-12-2026.pdf). If only the name/date changed, the profile is kept as is. If the content changed, you will see the differences.</p>
+  <form method="post" enctype="multipart/form-data"><input type="hidden" name="_csrf" value="{{ csrf }}">
+    <input type="file" name="file" accept="application/pdf"> <button class="btn p">Upload</button></form>
+</div>
+</div>
+{% if diff %}
+<div class="panel"><h3>What changed in the content</h3>
+  <p class="warn small">The verified profile used for matching and resumes was NOT changed automatically. If facts changed (new skill, new job), update them in Settings, then accept.</p>
+  <pre>{{ diff }}</pre>
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn" name="op" value="accept_change">I've reviewed this change</button></form>
+</div>
+{% endif %}
+<div class="panel"><h3>Upload history</h3>
+<table><tr><th>Uploaded</th><th>File</th><th>Version</th><th>Status</th><th>Note</th></tr>
+{% for r in rows %}<tr><td class="small">{{ r.uploaded_at|ist }}</td><td><a href="/primary-file/{{ r.id }}" target="_blank">{{ r.filename }}</a>{% if r.is_current %} <span class="chip g">current</span>{% endif %}</td><td>v{{ r.version }}</td><td class="small">{{ r.content_status }}</td><td class="small">{{ r.note }}</td></tr>{% endfor %}
+</table></div>
+{% endblock %}

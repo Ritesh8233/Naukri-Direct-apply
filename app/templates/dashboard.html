@@ -1,0 +1,70 @@
+{% extends "base.html" %}{% block title %}Dashboard{% endblock %}
+{% block body %}
+<div class="cards">
+  {% for label, n in cards %}<div class="card"><b>{{ n }}</b><span>{{ label }}</span></div>{% endfor %}
+</div>
+
+<div class="panel" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
+  <div><b>Primary resume:</b>
+    {% if primary %}{{ primary.filename }} · v{{ primary.version }}
+      {% if primary.content_status=='verified' %}<span class="dot g">content verified</span>{% else %}<span class="dot x">content changed – review</span>{% endif %}
+      {% if primary.naukri_confirmed_at %}<span class="dot g">on Naukri profile</span>{% else %}<span class="dot u">Naukri profile not confirmed</span>{% endif %}
+    {% else %}<span class="dot x">not uploaded</span> <a href="/resume">Upload</a>{% endif %}
+  </div>
+  <div class="muted">Last cycle: {% if last %}{{ last.finished|ist }} IST{% else %}never{% endif %}</div>
+  <form method="post" action="/run-now" style="margin-left:auto"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn">Run cycle now</button></form>
+</div>
+
+<div class="tabs">
+  {% for k,v in VIEWS.items() %}<a href="/?view={{k}}" class="{{ 'on' if view==k }}">{{ v[0] }}<i>{{ counts[k] }}</i></a>{% endfor %}
+</div>
+
+<form method="get" style="display:flex;gap:8px;margin-bottom:10px;max-width:520px">
+  <input type="hidden" name="view" value="{{ view }}"><input type="text" name="q" value="{{ q }}" placeholder="Search company, title, location, job ID">
+  <button class="btn">Search</button>
+</form>
+
+<form method="post" action="/bulk" id="bulk">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<div class="scroll">
+<table>
+<thead><tr>
+  <th><input type="checkbox" onclick="document.querySelectorAll('.sel').forEach(c=>c.checked=this.checked);count()"></th>
+  <th>Company</th><th>Position</th><th>Job ID</th><th>Location</th><th>Exp.</th><th>Posted</th>
+  <th>Skills</th><th>Experience</th><th>Location</th><th>Early applicant</th><th>Match</th><th>Method</th><th>Status</th>
+</tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+  <td><input type="checkbox" class="sel" name="ids" value="{{ r.id }}" onchange="count()"></td>
+  <td><b>{{ r.company or '—' }}</b>{% if r.saved %} <span class="chip a">saved</span>{% endif %}</td>
+  <td><a href="/job/{{ r.id }}">{{ r.title }}</a></td>
+  <td class="small">{{ r.naukri_job_id or '—' }}</td>
+  <td class="small">{{ r.location or '—' }}</td>
+  <td class="small">{{ r.experience_text or '—' }}</td>
+  <td class="small">{{ r.posted_date or (r.first_seen or '')[:10] }} <span class="muted">{{ r.bucket }}</span></td>
+  <td><span class="dot {{ r.skills_ok|dot }}">{{ {1:'Match',0:'No match'}.get(r.skills_ok,'Unconfirmed') }}</span></td>
+  <td><span class="dot {{ r.exp_ok|dot }}">{{ {1:'Match',0:'No match'}.get(r.exp_ok,'Unconfirmed') }}</span></td>
+  <td><span class="dot {{ r.loc_ok|dot }}">{{ {1:'Match',0:'Different'}.get(r.loc_ok,'Unknown') }}</span></td>
+  <td><span class="dot {{ 'g' if r.early_applicant=='yes' else 'u' }}">{{ {'yes':'Yes','no':'No'}.get(r.early_applicant,'Unknown') }}</span></td>
+  <td class="pct">{{ r.match_pct if r.match_pct is not none else '—' }}%</td>
+  <td class="small">{{ {'direct':'Naukri Direct','company':'Company site'}.get(r.app_method,'Not set') }}</td>
+  <td><span class="st {{ r.status.split(' ')[0] }}">{{ r.status }}</span></td>
+</tr>
+{% else %}
+<tr><td colspan="14" class="muted" style="padding:24px;text-align:center">No jobs in this view yet.</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
+<div class="sticky-actions">
+  <b id="nsel">0 selected</b>
+  <button class="btn" name="action" value="save">Save</button>
+  <button class="btn" name="action" value="unsave">Remove from saved</button>
+  <button class="btn" name="action" value="prepare">Prepare application</button>
+  <button class="btn p" name="action" value="approve">Review &amp; approve…</button>
+  <button class="btn no" name="action" value="reject" onclick="return confirm('Reject the selected jobs?')">Reject</button>
+  <span class="muted small">Nothing is submitted from here. Approved jobs get an "Apply" button that opens the real page for you.</span>
+</div>
+</form>
+<script>function count(){document.getElementById('nsel').textContent=document.querySelectorAll('.sel:checked').length+' selected'}</script>
+{% endblock %}

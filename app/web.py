@@ -1,0 +1,618 @@
+"""Dashboard. Nothing here submits an application anywhere: you apply yourself on Naukri / the
+company site, then record the confirmation here. Approval is enforced before 'Apply' is offered."""
+import datetime as dt
+import difflib
+import hashlib
+import json
+import os
+import re
+import secrets as pysecrets
+import subprocess
+import sys
+from functools import wraps
+
+from flask import (Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for)
+from werkzeug.security import check_password_hash
+
+from . import config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf, screening
+
+app = Flask(__name__)
+_sec = config.secrets()
+app.secret_key = _sec.get("FLASK_SECRET") or pysecrets.token_hex(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  PERMANENT_SESSION_LIFETIME=dt.timedelta(days=14), MAX_CONTENT_LENGTH=12 * 1024 * 1024)
+
+STATUSES = ["Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied",
+            "Failed", "Rejected", "Duplicate Skipped"]
+VIEWS = {
+    "shortlisted": ("Today's eligible", "status='Shortlisted'"),
+    "saved": ("Saved", "saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped')"),
+    "pending": ("Pending approval", "status='Pending Approval'"),
+    "approved": ("Approved – apply now", "status IN ('Approved','Submitting')"),
+    "applied": ("Applied", "status='Applied'"),
+    "failed": ("Failed", "status='Failed'"),
+    "needs_jd": ("Needs full JD", "status='Discovered' AND (skills_ok IS NULL OR exp_ok IS NULL)"),
+    "ineligible": ("Not eligible", "status='Discovered' AND (skills_ok=0 OR exp_ok=0)"),
+    "eligible_more": ("Eligible (older / beyond 50)", "status='Discovered' AND eligible=1"),
+    "rejected": ("Rejected", "status='Rejected'"),
+    "duplicates": ("Duplicates skipped", "status='Duplicate Skipped'"),
+    "all": ("All jobs", "1=1"),
+}
+
+
+# ---------------- plumbing ----------------
+
+@app.before_request
+def _open():
+    g.con = db.connect()
+    if request.endpoint in ("login", "static", "capture", "health"):
+        return
+    if not session.get("ok"):
+        return redirect(url_for("login", next=request.path))
+    if request.method == "POST" and request.form.get("_csrf") != session.get("csrf"):
+        abort(400, "Form expired – reload the page and try again.")
+
+
+@app.teardown_request
+def _close(exc):
+    con = g.pop("con", None)
+    if con:
+        if exc is None:
+            con.commit()
+        con.close()
+
+
+@app.context_processor
+def _ctx():
+    if "csrf" not in session:
+        session["csrf"] = pysecrets.token_hex(16)
+    return {"csrf": session["csrf"], "VIEWS": VIEWS, "now_ist": db.ist_now()}
+
+
+@app.template_filter("dot")
+def _dot(v):
+    return {1: "g", 0: "x"}.get(v, "u")
+
+
+@app.template_filter("ist")
+def _ist(iso):
+    if not iso:
+        return ""
+    try:
+        t = dt.datetime.fromisoformat(iso)
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=dt.timezone.utc)
+        return t.astimezone(dt.timezone(dt.timedelta(minutes=330))).strftime("%d %b %Y, %I:%M %p")
+    except ValueError:
+        return iso
+
+
+def job_or_404(jid):
+    r = g.con.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+    if not r:
+        abort(404)
+    return r
+
+
+def current_primary():
+    return g.con.execute("SELECT * FROM primary_resume WHERE is_current=1").fetchone()
+
+
+@app.route("/health")
+def health():
+    return {"ok": True}
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        h = config.secrets().get("DASH_PASSWORD_HASH", "")
+        if h and check_password_hash(h, request.form.get("password", "")):
+            session.clear()
+            session["ok"] = True
+            session.permanent = True
+            db.log(g.con, "login", None, request.remote_addr)
+            nxt = request.args.get("next") or "/"
+            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/")
+        flash("Wrong password.")
+    return render_template("login.html")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+# ---------------- dashboard ----------------
+
+def overview():
+    c = lambda sql, *a: g.con.execute(sql, a).fetchone()[0]  # noqa: E731
+    today = db.ist_now().date().isoformat()
+    start_utc = (dt.datetime.fromisoformat(today + "T00:00:00+05:30")).astimezone(dt.timezone.utc).isoformat()
+    last = g.con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+    stats = json.loads(last["stats_json"]) if last and last["stats_json"] else {}
+    return [
+        ("Discovered today", c("SELECT COUNT(*) FROM jobs WHERE first_seen>=?", start_utc)),
+        ("Past 3 days jobs", c("SELECT COUNT(*) FROM jobs WHERE bucket='3d' AND status!='Duplicate Skipped'")),
+        ("Additional past 7 days", c("SELECT COUNT(*) FROM jobs WHERE bucket='7d' AND status!='Duplicate Skipped'")),
+        ("Eligible (open)", c("SELECT COUNT(*) FROM jobs WHERE eligible=1 AND status NOT IN (?,?,?)", *db.TERMINAL)),
+        ("Pending approval", c("SELECT COUNT(*) FROM jobs WHERE status='Pending Approval'")),
+        ("Approved", c("SELECT COUNT(*) FROM jobs WHERE status IN ('Approved','Submitting')")),
+        ("Applications submitted", c("SELECT COUNT(*) FROM jobs WHERE status='Applied'")),
+        ("Failed", c("SELECT COUNT(*) FROM jobs WHERE status='Failed'")),
+        ("Already-applied skipped", stats.get("already_applied_skipped", 0)),
+        ("Duplicates skipped", c("SELECT COUNT(*) FROM jobs WHERE status='Duplicate Skipped'")),
+        ("Applied this month", c("SELECT COUNT(*) FROM applications WHERE status='Applied' AND substr(submitted_at,1,7)=?",
+                                 today[:7])),
+    ], last
+
+
+@app.route("/")
+def dashboard():
+    view = request.args.get("view", "shortlisted")
+    if view not in VIEWS:
+        view = "shortlisted"
+    q = request.args.get("q", "").strip()
+    where, args = VIEWS[view][1], []
+    if q:
+        where += " AND (company LIKE ? OR title LIKE ? OR location LIKE ? OR naukri_job_id LIKE ?)"
+        args += [f"%{q}%"] * 4
+    rows = g.con.execute(f"SELECT * FROM jobs WHERE {where} ORDER BY "
+                         "CASE bucket WHEN '3d' THEN 0 WHEN '7d' THEN 1 ELSE 2 END, match_pct DESC, id DESC LIMIT 500",
+                         args).fetchall()
+    counts = {k: g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {v[1]}").fetchone()[0] for k, v in VIEWS.items()}
+    cards, last = overview()
+    return render_template("dashboard.html", rows=rows, view=view, q=q, counts=counts, cards=cards, last=last,
+                           primary=current_primary())
+
+
+@app.route("/bulk", methods=["POST"])
+def bulk():
+    ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()]
+    action = request.form.get("action")
+    if not ids:
+        flash("Select at least one job first.")
+        return redirect(request.referrer or "/")
+    if action == "approve":
+        return redirect(url_for("approve_review", ids=",".join(map(str, ids))))
+    done = 0
+    for jid in ids:
+        r = job_or_404(jid)
+        if action == "save":
+            g.con.execute("UPDATE jobs SET saved=1 WHERE id=?", (jid,))
+            if r["status"] in ("Discovered", "Shortlisted"):
+                db.set_status(g.con, jid, "Saved")
+            done += 1
+        elif action == "unsave":
+            g.con.execute("UPDATE jobs SET saved=0 WHERE id=?", (jid,))
+            if r["status"] == "Saved":
+                db.set_status(g.con, jid, "Shortlisted" if r["eligible"] else "Discovered")
+            done += 1
+        elif action == "prepare":
+            if r["status"] in db.TERMINAL:
+                continue
+            prepare(jid)
+            done += 1
+        elif action == "reject":
+            if r["status"] != "Applied":
+                db.set_status(g.con, jid, "Rejected", "bulk")
+                done += 1
+    flash(f"{action.title()}: {done} job(s) updated.")
+    return redirect(request.referrer or "/")
+
+
+# ---------------- job detail ----------------
+
+@app.route("/job/<int:jid>")
+def job(jid):
+    r = job_or_404(jid)
+    analysis = json.loads(r["match_json"]) if r["match_json"] else None
+    qs = g.con.execute("SELECT * FROM screening WHERE job_id=? ORDER BY ord, id", (jid,)).fetchall()
+    res = g.con.execute("SELECT * FROM gen_resumes WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+    appl = g.con.execute("SELECT * FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+    events = g.con.execute("SELECT * FROM events WHERE job_id=? ORDER BY id DESC LIMIT 40", (jid,)).fetchall()
+    dup = job_or_404(r["duplicate_of"]) if r["duplicate_of"] else None
+    return render_template("job.html", j=r, a=analysis, qs=qs, res=res, appl=appl, events=events, dup=dup,
+                           blockers=approval_blockers(r), primary=current_primary(),
+                           changes=json.loads(res["changes_json"]) if res else [])
+
+
+@app.route("/job/<int:jid>/edit", methods=["POST"])
+def job_edit(jid):
+    r = job_or_404(jid)
+    f = request.form
+    fields = ["company", "title", "location", "experience_text", "salary", "employment_type", "posted_date",
+              "key_skills", "jd", "app_method", "company_apply_url", "early_applicant", "notes"]
+    upd = {k: f.get(k, "").strip() for k in fields if k in f}
+    if "posted_date" in upd and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", upd["posted_date"] or ""):
+        upd["posted_date"] = None
+    if f.get("jd_source"):
+        upd["jd_source"] = f["jd_source"]
+    if upd:
+        g.con.execute(f"UPDATE jobs SET {', '.join(k + '=?' for k in upd)}, updated_at=? WHERE id=?",
+                      (*upd.values(), db.now(), jid))
+        db.log(g.con, "job:edited", jid, list(upd))
+        jobsmod.rescore(g.con, jid)
+        if r["status"] == "Approved":  # material change after approval -> approve again
+            db.set_status(g.con, jid, "Pending Approval", "job details changed after approval")
+            flash("Details changed after approval, so this job is back in Pending Approval.")
+    return redirect(url_for("job", jid=jid))
+
+
+def prepare(jid):
+    """Make the application ready for review: resume (company-site jobs) + screening answers."""
+    r = job_or_404(jid)
+    p = prof.load()
+    a = jobsmod.rescore(g.con, jid, p)
+    if r["app_method"] == "company":
+        prim = current_primary()
+        resume_pdf.build(g.con, p, dict(r), a, prim["version"] if prim else None)
+    db.set_status(g.con, jid, "Pending Approval", "prepared")
+
+
+@app.route("/job/<int:jid>/prepare", methods=["POST"])
+def job_prepare(jid):
+    prepare(jid)
+    flash("Prepared. Review the resume and answers, then approve.")
+    return redirect(url_for("job", jid=jid))
+
+
+@app.route("/job/<int:jid>/resume", methods=["POST"])
+def job_resume(jid):
+    r = job_or_404(jid)
+    p = prof.load()
+    a = jobsmod.rescore(g.con, jid, p)
+    prim = current_primary()
+    _, _, changes = resume_pdf.build(g.con, p, dict(r), a, prim["version"] if prim else None)
+    if r["status"] == "Approved":
+        db.set_status(g.con, jid, "Pending Approval", "resume regenerated after approval")
+    flash("Customised resume generated (2 identical PDFs).")
+    return redirect(url_for("job", jid=jid) + "#resume")
+
+
+@app.route("/resume-file/<int:rid>/<which>")
+def resume_file(rid, which):
+    r = g.con.execute("SELECT * FROM gen_resumes WHERE id=?", (rid,)).fetchone()
+    if not r or which not in ("a", "b"):
+        abort(404)
+    path = r["file_a"] if which == "a" else r["file_b"]
+    if not os.path.realpath(path).startswith(os.path.realpath(config.GEN_DIR)):
+        abort(403)
+    return send_file(path, as_attachment=request.args.get("dl") == "1",
+                     download_name=os.path.basename(path), mimetype="application/pdf")
+
+
+@app.route("/job/<int:jid>/questions", methods=["POST"])
+def job_questions(jid):
+    r = job_or_404(jid)
+    p = prof.load()
+    text = request.form.get("questions", "")
+    qs = [q.strip(" \t-•*0123456789.)") for q in text.splitlines()]
+    qs = [q for q in qs if len(q) > 3]
+    base = g.con.execute("SELECT COALESCE(MAX(ord),0) FROM screening WHERE job_id=?", (jid,)).fetchone()[0]
+    for i, q in enumerate(qs, 1):
+        ans, state, note = screening.answer(p, q, dict(r))
+        g.con.execute("INSERT INTO screening(job_id,ord,question,answer,state,note) VALUES(?,?,?,?,?,?)",
+                      (jid, base + i, q, ans, state, note))
+    db.log(g.con, "screening:added", jid, len(qs))
+    if r["status"] == "Approved" and qs:
+        db.set_status(g.con, jid, "Pending Approval", "new screening questions after approval")
+        flash("New questions after approval: please approve again.")
+    return redirect(url_for("job", jid=jid) + "#screening")
+
+
+@app.route("/job/<int:jid>/answers", methods=["POST"])
+def job_answers(jid):
+    r = job_or_404(jid)
+    changed = False
+    for row in g.con.execute("SELECT * FROM screening WHERE job_id=?", (jid,)).fetchall():
+        if request.form.get(f"del_{row['id']}"):
+            g.con.execute("DELETE FROM screening WHERE id=?", (row["id"],))
+            changed = True
+            continue
+        new = request.form.get(f"ans_{row['id']}", row["answer"]).strip()
+        confirmed = request.form.get(f"ok_{row['id']}") == "1"
+        state = row["state"]
+        if new != row["answer"]:
+            state = "edited" if new and new != screening.NEEDS else "needs_input"
+        elif confirmed and state == "needs_confirm":
+            state = "edited"
+        if new != row["answer"] or state != row["state"]:
+            g.con.execute("UPDATE screening SET answer=?, state=? WHERE id=?", (new, state, row["id"]))
+            changed = True
+    if changed:
+        db.log(g.con, "screening:edited", jid)
+        if r["status"] == "Approved":
+            db.set_status(g.con, jid, "Pending Approval", "answers changed after approval")
+            flash("Answers changed after approval: please approve again.")
+        else:
+            flash("Answers saved.")
+    return redirect(url_for("job", jid=jid) + "#screening")
+
+
+def approval_blockers(r):
+    b = []
+    if r["status"] in ("Applied", "Rejected", "Duplicate Skipped"):
+        b.append(f"Job is {r['status']}.")
+    if r["app_method"] == "unknown":
+        b.append("Set the application method (Naukri Direct Apply or Company Website).")
+    if r["app_method"] == "company" and not g.con.execute("SELECT 1 FROM gen_resumes WHERE job_id=?", (r["id"],)).fetchone():
+        b.append("Generate the customised resume first.")
+    if r["app_method"] == "direct":
+        prim = current_primary()
+        if not prim:
+            b.append("Upload your Primary Resume on the Resume page.")
+        elif not prim["naukri_confirmed_at"]:
+            b.append("Confirm on the Resume page that your Naukri profile has the current Primary Resume.")
+    n_in = g.con.execute("SELECT COUNT(*) FROM screening WHERE job_id=? AND state='needs_input'", (r["id"],)).fetchone()[0]
+    n_cf = g.con.execute("SELECT COUNT(*) FROM screening WHERE job_id=? AND state='needs_confirm'", (r["id"],)).fetchone()[0]
+    if n_in:
+        b.append(f"{n_in} screening answer(s) NEED YOUR INPUT.")
+    if n_cf:
+        b.append(f"{n_cf} proposed answer(s) need your confirmation.")
+    return b
+
+
+@app.route("/approve")
+def approve_review():
+    ids = [int(i) for i in request.args.get("ids", "").split(",") if i.isdigit()]
+    items = []
+    for jid in ids:
+        r = job_or_404(jid)
+        qs = g.con.execute("SELECT question,answer FROM screening WHERE job_id=? ORDER BY ord", (jid,)).fetchall()
+        res = g.con.execute("SELECT * FROM gen_resumes WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+        items.append({"j": r, "qs": qs, "res": res, "blockers": approval_blockers(r)})
+    return render_template("approve.html", items=items, primary=current_primary())
+
+
+@app.route("/approve", methods=["POST"])
+def approve_commit():
+    ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()]
+    if request.form.get("confirm") != "yes":
+        flash("Tick the confirmation box to approve.")
+        return redirect(url_for("approve_review", ids=",".join(map(str, ids))))
+    ok = 0
+    prim = current_primary()
+    for jid in ids:
+        r = job_or_404(jid)
+        if approval_blockers(r):
+            continue
+        res = g.con.execute("SELECT * FROM gen_resumes WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+        answers = [dict(x) for x in g.con.execute("SELECT question,answer FROM screening WHERE job_id=? ORDER BY ord", (jid,))]
+        resume_ref = (os.path.basename(res["file_a"]) if r["app_method"] == "company" and res
+                      else f"Naukri profile resume: {prim['filename']} (v{prim['version']})" if prim else "")
+        g.con.execute("INSERT INTO applications(job_id,method,resume_ref,answers_json,approved_at,status) "
+                      "VALUES(?,?,?,?,?,?)", (jid, r["app_method"], resume_ref,
+                                              json.dumps(answers, ensure_ascii=False), db.now(), "Approved"))
+        db.set_status(g.con, jid, "Approved", {"resume": resume_ref, "answers": len(answers)})
+        ok += 1
+    flash(f"Approved {ok} of {len(ids)} selected job(s). Blocked jobs were not approved.")
+    return redirect(url_for("dashboard", view="approved"))
+
+
+@app.route("/job/<int:jid>/apply", methods=["POST"])
+def job_apply(jid):
+    r = job_or_404(jid)
+    if r["status"] not in ("Approved", "Submitting", "Failed"):
+        flash("Approve this application first.")
+        return redirect(url_for("job", jid=jid))
+    if r["status"] != "Submitting":
+        db.set_status(g.con, jid, "Submitting", "user opened the application page")
+    target = r["company_apply_url"] if r["app_method"] == "company" and r["company_apply_url"] else r["url"]
+    return redirect(target or url_for("job", jid=jid))
+
+
+@app.route("/job/<int:jid>/result", methods=["POST"])
+def job_result(jid):
+    r = job_or_404(jid)
+    outcome = request.form.get("outcome")
+    appl = g.con.execute("SELECT * FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+    if outcome == "applied":
+        conf = request.form.get("confirmation", "").strip()
+        if r["status"] not in ("Approved", "Submitting", "Failed") or not appl:
+            flash("Only an approved application can be marked Applied.")
+        elif len(conf) < 5:
+            flash("Describe the confirmation you saw (e.g. 'Naukri: Applied successfully' or the email subject).")
+        else:
+            g.con.execute("UPDATE applications SET status='Applied', submitted_at=?, confirmation=?, reference_no=? "
+                          "WHERE id=?", (db.now(), conf, request.form.get("reference", "").strip(), appl["id"]))
+            db.set_status(g.con, jid, "Applied", conf)
+    elif outcome == "failed":
+        reason = request.form.get("reason", "").strip() or "not given"
+        if appl:
+            g.con.execute("UPDATE applications SET status='Failed', failure_reason=? WHERE id=?", (reason, appl["id"]))
+        db.set_status(g.con, jid, "Failed", reason)
+    elif outcome == "reject":
+        if r["status"] != "Applied":
+            db.set_status(g.con, jid, "Rejected", request.form.get("reason", ""))
+    elif outcome in ("save", "unsave"):
+        g.con.execute("UPDATE jobs SET saved=? WHERE id=?", (1 if outcome == "save" else 0, jid))
+        if outcome == "save" and r["status"] in ("Discovered", "Shortlisted"):
+            db.set_status(g.con, jid, "Saved")
+        if outcome == "unsave" and r["status"] == "Saved":
+            db.set_status(g.con, jid, "Shortlisted" if r["eligible"] else "Discovered")
+    elif outcome == "reopen" and r["status"] in ("Rejected", "Failed"):
+        db.set_status(g.con, jid, "Discovered", "reopened")
+        jobsmod.rescore(g.con, jid)
+    return redirect(url_for("job", jid=jid))
+
+
+# ---------------- adding jobs ----------------
+
+@app.route("/add", methods=["GET", "POST"])
+def add():
+    if request.method == "POST":
+        f = request.form
+        job = {k: f.get(k, "").strip() for k in ("url", "company", "title", "location", "experience_text", "salary",
+                                                 "employment_type", "posted_date", "key_skills", "jd", "app_method",
+                                                 "company_apply_url", "early_applicant", "jd_source")}
+        job["posted_date"] = job["posted_date"] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", job["posted_date"]) else None
+        job["source"] = f.get("source", "manual")
+        if not job["title"] or not (job["url"] or job["company"]):
+            flash("Title and URL (or company) are required.")
+            return render_template("add.html", job=job)
+        jid, outcome = jobsmod.add_job(g.con, job)
+        jobsmod.rescore(g.con, jid)
+        msg = {"new": "Job added and scored.", "updated": "Already known – details updated.",
+               "already_applied": "You have ALREADY APPLIED to this job. It will not be applied again.",
+               "rejected_before": "You rejected this job earlier.", "known": "This job is already in the dashboard.",
+               "duplicate": "Looks like a re-post of a job you already have – marked Duplicate Skipped."}[outcome]
+        flash(msg)
+        if f.get("capture_id"):
+            g.con.execute("DELETE FROM settings WHERE key=?", ("capture:" + f["capture_id"],))
+        return redirect(url_for("job", jid=jid))
+    job = {}
+    cid = request.args.get("capture")
+    if cid:
+        job = db.get_setting(g.con, "capture:" + cid, {}) or {}
+        job["capture_id"] = cid
+    return render_template("add.html", job=job)
+
+
+@app.route("/capture", methods=["POST"])
+def capture():
+    """Receives a Naukri job page that YOU opened in your own browser (bookmarklet). Needs the capture key."""
+    key = config.secrets().get("CAPTURE_KEY")
+    if not key or request.form.get("k") != key:
+        abort(403)
+    url = request.form.get("url", "")[:600]
+    job = jobsmod.parse_capture(url, request.form.get("h1", "")[:300], request.form.get("text", "")[:60000])
+    if "naukri.com" not in url:
+        job.update({"jd_source": "company-site", "source": "capture"})
+    cid = pysecrets.token_hex(8)
+    db.set_setting(g.con, "capture:" + cid, job)
+    g.con.commit()
+    return redirect(url_for("add", capture=cid))
+
+
+# ---------------- primary resume ----------------
+
+def _pdf_text(path):
+    out = subprocess.run(["pdftotext", "-layout", str(path), "-"], capture_output=True, timeout=60)
+    return out.stdout.decode("utf-8", "replace")
+
+
+def text_hash(text):
+    t = re.sub(r"\s+", " ", text).strip().lower()
+    return hashlib.sha256(t.encode()).hexdigest()
+
+
+@app.route("/resume", methods=["GET", "POST"])
+def resume():
+    diff = None
+    if request.method == "POST" and request.form.get("op") == "naukri_ok":
+        prim = current_primary()
+        if prim:
+            g.con.execute("UPDATE primary_resume SET naukri_confirmed_at=? WHERE id=?", (db.now(), prim["id"]))
+            db.log(g.con, "resume:naukri-confirmed", None, prim["filename"])
+            flash("Recorded: your Naukri profile has this Primary Resume.")
+        return redirect(url_for("resume"))
+    if request.method == "POST" and request.form.get("op") == "accept_change":
+        prim = current_primary()
+        if prim:
+            g.con.execute("UPDATE primary_resume SET content_status='verified' WHERE id=?", (prim["id"],))
+            db.log(g.con, "resume:change-accepted", None, prim["filename"])
+            flash("Accepted. Update the verified profile in Settings if any facts changed.")
+        return redirect(url_for("resume"))
+    if request.method == "POST":
+        f = request.files.get("file")
+        if not f or not f.filename.lower().endswith(".pdf"):
+            flash("Upload a PDF.")
+            return redirect(url_for("resume"))
+        raw = f.read()
+        name = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(f.filename))
+        dest = config.PRIMARY_DIR / f"{db.ist_now():%Y%m%d-%H%M%S}_{name}"
+        dest.write_bytes(raw)  # every upload kept; the master is never overwritten
+        text = _pdf_text(dest)
+        th, fh = text_hash(text), hashlib.sha256(raw).hexdigest()
+        prim = current_primary()
+        if prim and prim["text_hash"] == th:
+            version, status = prim["version"], prim["content_status"]
+            note = "Same content as previous upload (only filename/date changed). Profile kept."
+            naukri = prim["naukri_confirmed_at"]
+            flash(note)
+        else:
+            version = (prim["version"] + 1) if prim else 1
+            status = "verified" if not prim else "changed-needs-review"
+            note = "First Primary Resume." if not prim else "CONTENT CHANGED – review the differences below."
+            naukri = None
+            flash(note)
+            if prim:
+                old = _pdf_text(prim["stored_path"]).splitlines()
+                diff = "\n".join(difflib.unified_diff(old, text.splitlines(), "previous", "new", lineterm="", n=0))[:15000]
+                db.set_setting(g.con, "last_resume_diff", diff)
+        g.con.execute("UPDATE primary_resume SET is_current=0")
+        g.con.execute("INSERT INTO primary_resume(filename,uploaded_at,text_hash,file_hash,stored_path,version,"
+                      "is_current,content_status,naukri_confirmed_at,note) VALUES(?,?,?,?,?,?,1,?,?,?)",
+                      (name, db.now(), th, fh, str(dest), version, status, naukri, note))
+        db.log(g.con, "resume:uploaded", None, {"file": name, "version": version, "status": status})
+        return redirect(url_for("resume"))
+    rows = g.con.execute("SELECT * FROM primary_resume ORDER BY id DESC LIMIT 60").fetchall()
+    prim = current_primary()
+    if prim and prim["content_status"] == "changed-needs-review":
+        diff = db.get_setting(g.con, "last_resume_diff")
+    return render_template("resume.html", rows=rows, prim=prim, diff=diff)
+
+
+@app.route("/primary-file/<int:rid>")
+def primary_file(rid):
+    r = g.con.execute("SELECT * FROM primary_resume WHERE id=?", (rid,)).fetchone()
+    if not r:
+        abort(404)
+    return send_file(r["stored_path"], download_name=r["filename"], mimetype="application/pdf")
+
+
+# ---------------- history / reports / settings ----------------
+
+@app.route("/history")
+def history():
+    rows = g.con.execute("SELECT a.*, j.company, j.title, j.naukri_job_id, j.url, j.status AS job_status "
+                         "FROM applications a JOIN jobs j ON j.id=a.job_id ORDER BY a.id DESC LIMIT 1000").fetchall()
+    return render_template("history.html", rows=rows)
+
+
+@app.route("/reports")
+def reports():
+    runs = g.con.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 60").fetchall()
+    return render_template("reports.html", runs=runs)
+
+
+@app.route("/run-now", methods=["POST"])
+def run_now():
+    subprocess.Popen([sys.executable, "-m", "app.cycle", "--no-email"], cwd=str(config.BASE / "code"),
+                     stdout=open(config.LOG_DIR / "manual-run.log", "ab"), stderr=subprocess.STDOUT,
+                     start_new_session=True)
+    flash("Daily cycle started in the background. Refresh in a minute.")
+    return redirect(url_for("reports"))
+
+
+@app.route("/settings", methods=["GET", "POST"])
+def settings():
+    p = prof.load()
+    if request.method == "POST":
+        locs = [x.strip() for x in request.form.get("locations", "").split(",") if x.strip()]
+        p["preferences"]["locations"] = locs or p["preferences"]["locations"]
+        p["preferences"]["remote_ok"] = request.form.get("remote_ok") == "1"
+        extra = [x.strip() for x in request.form.get("extra_skills", "").split(",") if x.strip()]
+        if extra != p.get("extra_verified_skills", []) and request.form.get("confirm_skills") != "1":
+            flash("Tick the box confirming the extra skills are genuinely yours.")
+            return redirect(url_for("settings"))
+        p["extra_verified_skills"] = extra
+        prof.save(p)
+        db.log(g.con, "settings:saved", None, {"locations": locs, "extra": extra})
+        for r in g.con.execute("SELECT id FROM jobs WHERE status NOT IN (?,?,?)", db.TERMINAL).fetchall():
+            jobsmod.rescore(g.con, r["id"], p)
+        flash("Saved and all open jobs re-scored.")
+        return redirect(url_for("settings"))
+    sec = config.secrets()
+    host = request.host_url.rstrip("/")
+    return render_template("settings.html", p=p, gmail=bool(sec.get("GMAIL_USER") and sec.get("GMAIL_APP_PASSWORD")),
+                           gmail_user=sec.get("GMAIL_USER", ""), capture_key=sec.get("CAPTURE_KEY", ""), host=host,
+                           from_lexicon=sorted(matcher.lexicon.SKILLS))
+
+
+@app.route("/audit")
+def audit():
+    rows = g.con.execute("SELECT * FROM events ORDER BY id DESC LIMIT 300").fetchall()
+    return render_template("audit.html", rows=rows)

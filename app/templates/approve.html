@@ -1,0 +1,30 @@
+{% extends "base.html" %}{% block title %}Approve{% endblock %}
+{% block body %}
+<h2>Review before approval ({{ items|length }} selected)</h2>
+<p class="muted">Approving does not submit anything. It unlocks the Apply button, which opens the real Naukri / company page for you to submit.</p>
+<form method="post" action="/approve"><input type="hidden" name="_csrf" value="{{ csrf }}">
+{% for it in items %}{% set j = it.j %}
+<div class="panel">
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    {% if not it.blockers %}<input type="checkbox" name="ids" value="{{ j.id }}" checked>{% endif %}
+    <b>{{ j.title }}</b> – {{ j.company }} · {{ j.location }} · <span class="pct">{{ j.match_pct }}%</span>
+    · <span class="st {{ j.status.split(' ')[0] }}">{{ j.status }}</span>
+    · {{ {'direct':'Naukri Direct Apply','company':'Company website'}.get(j.app_method,'Method not set') }}
+    · <a href="/job/{{ j.id }}">open</a>
+  </div>
+  {% if it.blockers %}<div class="bad small" style="margin-top:8px"><b>Cannot approve yet:</b> {{ it.blockers|join(' ') }}</div>
+  {% else %}
+  <div class="small" style="margin-top:8px"><b>Resume:</b>
+    {% if j.app_method=='company' and it.res %}{{ it.res.file_a.split('/')[-1] }} (<a href="/resume-file/{{ it.res.id }}/a" target="_blank">view</a>)
+    {% elif primary %}Naukri profile resume – {{ primary.filename }} (v{{ primary.version }}){% endif %}</div>
+  {% if it.qs %}<table class="small" style="margin-top:6px">{% for q in it.qs %}<tr><td style="width:55%">{{ q.question }}</td><td><b>{{ q.answer }}</b></td></tr>{% endfor %}</table>
+  {% else %}<div class="small muted">No screening questions recorded. If the site asks any, add them first – new questions after approval require approval again.</div>{% endif %}
+  {% endif %}
+</div>
+{% endfor %}
+<div class="panel">
+  <label style="font-size:14px;color:var(--ink)"><input type="checkbox" name="confirm" value="yes"> I have checked every ticked job above: the resume and every answer are accurate.</label>
+  <p><button class="btn ok">Approve ticked jobs</button> <a class="btn" href="/">Cancel</a></p>
+</div>
+</form>
+{% endblock %}

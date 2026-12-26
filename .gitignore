@@ -1,0 +1,8 @@
+# Personal data and secrets never go to GitHub
+data/
+secrets/
+*.db
+*.pdf
+*.env
+__pycache__/
+*.pyc

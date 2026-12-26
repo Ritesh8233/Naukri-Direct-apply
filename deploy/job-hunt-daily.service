@@ -1,0 +1,19 @@
+[Unit]
+Description=Job Hunt - daily discovery, matching and report
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=jobhunt
+Group=jobhunt
+Environment=JOBHUNT_HOME=/opt/job-hunt
+WorkingDirectory=/opt/job-hunt/code
+ExecStart=/usr/bin/python3 -m app.cycle
+TimeoutStartSec=30min
+MemoryMax=400M
+CPUQuota=40%
+Nice=15
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/job-hunt/data
+PrivateTmp=true

@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block title %}Settings{% endblock %}
+{% block body %}
+<div class="grid2">
+<div class="panel">
+  <h2>Connections</h2>
+  <table>
+    <tr><td>Naukri alert emails (Gmail)</td><td>{% if gmail %}<span class="dot g">connected – {{ gmail_user }}</span>{% else %}<span class="dot x">not connected</span><div class="small muted">Add GMAIL_USER and GMAIL_APP_PASSWORD on the server.</div>{% endif %}</td></tr>
+    <tr><td>Naukri.com login</td><td><span class="dot u">not used</span><div class="small muted">The agent never logs in to Naukri or submits forms; you apply in your own browser.</div></td></tr>
+    <tr><td>Daily cycle</td><td>09:30 IST every day (server timer) · report by about 10:00 IST</td></tr>
+  </table>
+</div>
+<div class="panel">
+  <h2>Capture button (bookmarklet)</h2>
+  <p class="small">Drag this to your Chrome bookmarks bar. On a Naukri job page (or a company careers page) that you have open, click it: the page's JD is sent here for you to check and save.</p>
+  {% if capture_key %}
+  {% set bm = "javascript:(()=>{const f=document.createElement('form');f.method='POST';f.action='" ~ host ~ "/capture';f.target='_blank';const d={k:'" ~ capture_key ~ "',url:location.href,h1:((document.querySelector('h1')||{}).innerText||document.title),text:document.body.innerText.slice(0,60000)};for(const n in d){const i=document.createElement('textarea');i.name=n;i.value=d[n];f.appendChild(i)}document.body.appendChild(f);f.submit();f.remove()})()" %}
+  <p><a class="btn p" href="{{ bm }}">＋ Send job to Career Manager</a></p>
+  <p class="small muted">Works while this dashboard is reachable at {{ host }} from your browser.</p>
+  {% else %}<p class="warn small">CAPTURE_KEY is not set on the server.</p>{% endif %}
+</div>
+</div>
+
+<div class="panel">
+  <h2>Matching preferences &amp; verified profile</h2>
+  <form method="post"><input type="hidden" name="_csrf" value="{{ csrf }}">
+    <div class="grid2">
+      <div><label>Preferred locations (comma separated)</label><input type="text" name="locations" value="{{ p.preferences.locations|join(', ') }}">
+        <label><input type="checkbox" name="remote_ok" value="1" {{ 'checked' if p.preferences.remote_ok }}> Remote / work-from-home counts as a location match</label></div>
+      <div><label>Extra skills you genuinely have that are NOT on the resume (comma separated, use names from the list below)</label>
+        <input type="text" name="extra_skills" value="{{ (p.extra_verified_skills or [])|join(', ') }}">
+        <label><input type="checkbox" name="confirm_skills" value="1"> I confirm these skills are genuinely mine and may be used in matching and answers</label></div>
+    </div>
+    <p><button class="btn p">Save &amp; re-score open jobs</button></p>
+  </form>
+  <p class="small"><b>Verified from resume:</b> {% for s in p.verified_skills %}<span class="chip g">{{ s }}</span>{% endfor %}</p>
+  <p class="small"><b>Approved facts:</b> total experience {{ p.facts.total_experience_years }} yrs · current CTC INR {{ p.facts.current_ctc }} · expected INR {{ p.facts.expected_ctc }} · last working day {{ p.facts.last_working_day }} · configured skill-years answer {{ p.facts.skill_years_default }} (used only where the resume supports it)</p>
+  <details class="small"><summary>All recognised skill names</summary><p>{{ from_lexicon|join(', ') }}</p></details>
+</div>
+{% endblock %}

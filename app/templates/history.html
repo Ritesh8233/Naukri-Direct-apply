@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block title %}Applications{% endblock %}
+{% block body %}
+<h2>Application history</h2>
+<div class="scroll"><table>
+<tr><th>Company</th><th>Job</th><th>Job ID</th><th>Method</th><th>Resume used</th><th>Approved</th><th>Submitted</th><th>Confirmation</th><th>Reference</th><th>Status</th></tr>
+{% for r in rows %}
+<tr><td><b>{{ r.company }}</b></td><td><a href="/job/{{ r.job_id }}">{{ r.title }}</a>{% if r.url %} <a href="{{ r.url }}" target="_blank" class="small">↗</a>{% endif %}</td>
+<td class="small">{{ r.naukri_job_id or '—' }}</td><td class="small">{{ {'direct':'Naukri Direct','company':'Company site'}.get(r.method, r.method) }}</td>
+<td class="small">{{ r.resume_ref }}</td><td class="small">{{ r.approved_at|ist }}</td><td class="small">{{ r.submitted_at|ist }}</td>
+<td class="small">{{ r.confirmation or '' }}{% if r.failure_reason %}<span class="chip r">{{ r.failure_reason }}</span>{% endif %}</td>
+<td class="small">{{ r.reference_no or '' }}</td><td><span class="st {{ (r.status or '').split(' ')[0] }}">{{ r.status }}</span></td></tr>
+{% else %}<tr><td colspan="10" class="muted" style="text-align:center;padding:24px">No approved applications yet.</td></tr>{% endfor %}
+</table></div>
+{% endblock %}
