@@ -153,9 +153,31 @@
     });
   }
 
+  // A job page stays covered until Naukri's ticks are read: you only ever SEE a job with ✓ Keyskills AND
+  // ✓ Work Experience. Anything else is covered and only the Next job bar is visible.
+  let coverTimer = null;
+  function cover(html) {
+    let c = document.getElementById("cm-cover");
+    if (!c) {
+      c = document.createElement("div");
+      c.id = "cm-cover";
+      c.style.cssText = "position:fixed;inset:0;z-index:2147483646;background:#f4f6fb;display:flex;align-items:center;" +
+        "justify-content:center;font:20px/1.5 system-ui,Segoe UI,Arial;color:#14213d;text-align:center;padding:40px";
+      document.documentElement.appendChild(c);
+    }
+    c.innerHTML = html;
+    const s = c.querySelector("[data-show]");
+    if (s) s.onclick = uncover;
+  }
+  function uncover() {
+    clearTimeout(coverTimer);
+    const c = document.getElementById("cm-cover");
+    if (c) c.remove();
+  }
+
   function show(res) {
-    if (res.paused) return;
-    if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)} <span data-close style="margin-left:auto;cursor:pointer;font-weight:700">✕</span>`, "warn"); return; }
+    if (res.paused) { uncover(); return; }
+    if (res.error) { uncover(); banner(`<b>Career Manager:</b> ${esc(res.error)} <span data-close style="margin-left:auto;cursor:pointer;font-weight:700">✕</span>`, "warn"); return; }
     const n = res.naukri || {};
     const V = {
       already_applied: ["<b>Already applied</b> – removed from all lists, will not be applied again", "info"],
@@ -165,6 +187,14 @@
     };
     const [verdict, tone] = res.outcome === "rejected_before" ? ["<b>You rejected this job earlier</b>", "info"]
       : (V[res.verdict] || [res.eligible ? V.match[0] : V.not_verified[0], res.eligible ? "ok" : "warn"]);
+    if (res.verdict === "match" || (!res.verdict && res.eligible && res.outcome !== "rejected_before")) uncover();
+    else cover(`<div><div style="font-size:28px;font-weight:700;margin-bottom:8px">` +
+      (res.verdict === "already_applied" ? "Already applied – hidden" : res.outcome === "rejected_before" ? "Rejected earlier – hidden"
+        : res.verdict === "not_verified" ? "Naukri's match score could not be read – hidden"
+        : "Does not match – hidden") + `</div>` +
+      `<div style="opacity:.75">Naukri does not show ✓ Keyskills AND ✓ Work Experience for this job, so it is not shown.<br>` +
+      `Use <b>Next job →</b> in the bar above.</div>` +
+      `<div style="margin-top:18px;font-size:13px"><a href="#" data-show style="color:#6b7280">show the page anyway</a></div></div>`);
     const method = res.app_method === "company" ? "Company website" : res.app_method === "direct" ? "Naukri Direct Apply" : "";
     const prev = trail() || res.prev_url || null;
     const meta = [res.company_category, res.target_group ? "in today's " + res.target_group + " list" : "", method].filter(Boolean).join(" · ");
@@ -283,6 +313,11 @@
       try { sessionStorage.removeItem("cmPending"); } catch (e) { /* ignore */ }
       if (location.href === lastUrl) return;
       lastUrl = location.href;
+      cover(`<div style="opacity:.8">Checking Naukri's job match score…<br><span style="font-size:14px">` +
+        `The job is shown only if Naukri shows ✓ Keyskills AND ✓ Work Experience.</span></div>`);
+      clearTimeout(coverTimer);
+      coverTimer = setTimeout(() => cover(`<div>No answer from your dashboard yet (is the SSH tunnel running?)<br>` +
+        `<a href="#" data-show style="font-size:14px;color:#6b7280">show the page anyway</a></div>`), 25000);
       capture(0);
     } else if (/naukri\.com\/[^/?#]*-jobs/.test(location.href)) {
       checkSearch();
