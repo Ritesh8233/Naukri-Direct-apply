@@ -22,6 +22,13 @@ TIERS = (3, 7, 15)
 OPEN = ("Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved")
 SENIOR = re.compile(r"\b(senior|sr|lead|architect|manager|principal|head|director|vp|staff)\b", re.I)
 YEARS = 3.4
+# Your role list: AI/ML, GenAI, LLM, Agentic AI, Python developer, ML engineer, data scientist / analyst / engineer,
+# computer vision, NLP, applied AI. A title must name one of these; interns / trainees never qualify.
+ROLE = re.compile(r"\b(ai|a\.i\.|ml|machine learning|deep learning|gen ?ai|generative|llm|llmops|mlops|agentic|"
+                  r"nlp|natural language|computer vision|cv engineer|vision engineer|data scien\w*|data analy\w*|"
+                  r"data engineer\w*|analytics engineer|python|artificial intelligence|applied scientist|"
+                  r"research scientist|decision scien\w*|business intelligence|bi developer|etl developer|big data)\b", re.I)
+NOT_ROLE = re.compile(r"\b(intern|internship|trainee|apprentice|fresher)\b", re.I)
 
 
 def _total_years():
@@ -54,6 +61,11 @@ def title_ok(title, exp_text, have=None):
     return lo is not None and lo <= (have if have is not None else _total_years())
 
 
+def role_ok(title):
+    """The job title must be one of your target roles (not e.g. 'Pricing Audit Specialist' or 'Test Lead')."""
+    return bool(ROLE.search(title or "")) and not NOT_ROLE.search(title or "")
+
+
 def _candidates(con, have):
     rows = con.execute(
         f"SELECT * FROM jobs WHERE status IN ({','.join('?' * len(OPEN))}) "
@@ -63,7 +75,7 @@ def _candidates(con, have):
         cat = companies.category_of(con, r["company"])
         if cat not in TARGETS:
             continue
-        if not exp_fits(r["experience_text"]) or not title_ok(r["title"], r["experience_text"], have):
+        if not role_ok(r["title"]) or not exp_fits(r["experience_text"]) or not title_ok(r["title"], r["experience_text"], have):
             continue
         age = jobsmod.age_days(r)
         if age is None or age > TIERS[-1]:

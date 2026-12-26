@@ -283,4 +283,17 @@ st = {j: con.execute("SELECT status FROM jobs WHERE id=?", (j,)).fetchone()[0] f
 assert r["recorded"] == 2 and st[p1] == "Applied" and st[p2] == "Applied" and st[p3] != "Applied", (r, st)
 ok("Naukri 'Applied jobs' page: listed jobs recorded Applied (by link and by title + company); others untouched")
 
+# role list: off-role titles never checked or shown
+for t_ in ("AI / ML Engineer", "Associate Data Engineer", "Data Scientist II, Community Growth", "Generative AI Engineer",
+           "Python Developer", "NLP Engineer", "Computer Vision Engineer", "Data Analyst", "Agentic AI Engineer"):
+    assert allocate.role_ok(t_), t_
+for t_ in ("Pricing Audit Specialist", "Summer 2027 Intern- Technical Support", "Scientist Materials", "Test Lead",
+           "AI Intern", "Mail Room Executive"):
+    assert not allocate.role_ok(t_), t_
+reset()
+off = mk("ForOff", "foreign_mnc", 1, title="Pricing Audit Specialist")
+allocate.allocate(con)
+assert off not in group("foreign_mnc")
+ok("only titles from your role list are checked/shown (Pricing Audit Specialist, Test Lead, interns excluded)")
+
 print(f"UPGRADE TESTS OK ({len(PASSED)} checks)")
