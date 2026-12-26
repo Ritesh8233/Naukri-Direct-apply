@@ -130,8 +130,9 @@ def analyse(p, job):
     parts = [(skill_score, 0.5), (exp_score, 0.2), (resp_score, 0.2), (qual_score, 0.1)]
     used = [(s, w) for s, w in parts if s is not None]
     overall = round(sum(s * w for s, w in used) / sum(w for _, w in used)) if used else 0
-    if skill_score is None:
-        overall = min(overall, 50)  # cannot claim a strong match without knowing the skills
+    if skills_ok is None:
+        # Fewer than 3 skills known (e.g. only the job title from an email): never show a strong match.
+        overall = min(overall, 40)
 
     loc_ok = location_match(p, job.get("location"))
     eligible = 1 if (skills_ok == 1 and exp_ok == 1) else 0
