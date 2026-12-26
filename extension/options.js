@@ -10,3 +10,9 @@ $("save").onclick = () => {
     $("msg").textContent = "Saved. Open any Naukri job page to test.";
   });
 };
+
+// Show which version is running and reload the extension from disk with one click.
+document.getElementById("running").textContent = chrome.runtime.getManifest().version;
+fetch(chrome.runtime.getURL("version.json") + "?t=" + Date.now(), { cache: "no-store" })
+  .then(r => r.json()).then(v => { document.getElementById("disk").textContent = v.version; }).catch(() => {});
+document.getElementById("reload").onclick = () => chrome.runtime.reload();
