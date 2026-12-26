@@ -453,6 +453,15 @@ def approval_blockers(r):
     b = []
     if r["status"] in ("Applied", "Rejected", "Duplicate Skipped"):
         b.append(f"Job is {r['status']}.")
+    # Rule: a Naukri job can be approved only after Naukri itself confirmed ✓ Keyskills and ✓ Work Experience.
+    if "naukri.com/job-listings-" in (r["url"] or ""):
+        if r["verify_state"] != "verified":
+            b.append("Not verified on Naukri yet – open the job's Naukri page once so the extension reads "
+                     "Naukri's Job match score (Keyskills and Work Experience).")
+        elif r["nk_keyskills"] != 1 or r["nk_experience"] != 1:
+            b.append("Naukri's Job match score shows ✗ " + " and ".join(
+                n for n, v in (("Keyskills", r["nk_keyskills"]), ("Work Experience", r["nk_experience"])) if v != 1)
+                + " – not eligible.")
     if r["app_method"] == "unknown":
         b.append("Set the application method (Naukri Direct Apply or Company Website).")
     if r["app_method"] == "company" and not g.con.execute("SELECT 1 FROM gen_resumes WHERE job_id=?", (r["id"],)).fetchone():

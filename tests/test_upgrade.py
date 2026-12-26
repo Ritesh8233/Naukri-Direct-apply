@@ -209,6 +209,13 @@ res = capture(q[0], "{}", score="")
 row = con.execute("SELECT * FROM jobs WHERE id=?", (q[0],)).fetchone()
 assert row["nk_keyskills"] == 1 and row["verify_state"] == "verified"
 ok("stale-data fix: a failed re-read never wipes ticks verified earlier")
+with web.app.test_request_context():
+    from flask import g
+    g.con = db.connect()
+    blk = {j: " ".join(web.approval_blockers(g.con.execute("SELECT * FROM jobs WHERE id=?", (j,)).fetchone())) for j in q[:3]}
+assert "Not verified on Naukri" not in blk[q[0]] and "✗" not in blk[q[0]], blk[q[0]]
+assert "Not verified on Naukri" in blk[q[1]] and "✗ Keyskills" in blk[q[2]], blk
+ok("approval blocked until Naukri shows ✓ Keyskills and ✓ Work Experience (not verified / ✗ cannot be approved)")
 
 # search page with Naukri's Company type filter ticked
 cards = [{"url": f"https://www.naukri.com/job-listings-ml-engineer-newco-pune-3-to-6-years-{TODAY:%d%m%y}88880{i}",
