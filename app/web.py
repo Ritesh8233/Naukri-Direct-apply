@@ -24,7 +24,7 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=dt.timedelta(days=14), MAX_CONTENT_LENGTH=12 * 1024 * 1024)
 
 STATUSES = ["Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved", "Submitting", "Applied",
-            "Failed", "Rejected", "Duplicate Skipped"]
+            "Failed", "Rejected", "Expired", "Duplicate Skipped"]
 VIEWS = {
     "needs_jd": ("Verification queue (hidden)",
                  "status IN ('Discovered','Shortlisted','Saved') AND COALESCE(verify_state,'unverified')!='verified' "
@@ -38,6 +38,7 @@ VIEWS = {
     "failed": ("Failed", "status='Failed'"),
     "ineligible": ("Not matching (Naukri ✗)", "status='Discovered' AND verify_state='verified' AND eligible=0"),
     "eligible_more": ("✓✓ at other companies", "eligible=1 AND target_group IS NULL AND status IN ('Discovered','Shortlisted','Saved')"),
+    "expired": ("Expired on Naukri", "status='Expired'"),
     "duplicates": ("Duplicates skipped", "status='Duplicate Skipped'"),
     "all": ("All jobs", "1=1"),
 }
@@ -74,7 +75,8 @@ def _bootstrap(con):
 def _open():
     g.con = db.connect()
     _bootstrap(g.con)
-    if request.endpoint in ("login", "static", "capture", "health", "api_capture", "api_capture_list"):
+    if request.endpoint in ("login", "static", "capture", "health", "api_capture", "api_capture_list",
+                            "api_expired", "api_applied_list"):  # these check the capture key themselves
         return
     if not session.get("ok"):
         return redirect(url_for("login", next=request.path))
@@ -629,9 +631,8 @@ def job_attach(jid):
 CHECK_QUEUE = ("status IN ('Discovered','Shortlisted','Saved') AND url LIKE 'https://www.naukri.com/job-listings-%' "
                "AND (COALESCE(verify_state,'unverified')='unverified' OR (verify_state='unreadable' "
                "AND COALESCE(verify_attempts,0)<3 AND COALESCE(last_attempt_at,'')<?)) "
-               "AND (target_group IS NOT NULL OR (bucket IN ('3d','7d') AND COALESCE(exp_ok,1)=1))")
-CHECK_ORDER = ("CASE target_group WHEN 'foreign_mnc' THEN 0 WHEN 'indian_mnc' THEN 1 WHEN 'established' THEN 2 "
-               "ELSE 3 END, group_rank, CASE bucket WHEN '3d' THEN 0 ELSE 1 END, "
+               "AND target_group IS NOT NULL")  # only Foreign / Indian MNC candidates (company type known)
+CHECK_ORDER = ("CASE target_group WHEN 'foreign_mnc' THEN 0 ELSE 1 END, group_rank, CASE bucket WHEN '3d' THEN 0 ELSE 1 END, "
                "CASE verify_state WHEN 'unreadable' THEN 1 ELSE 0 END, posted_date DESC, id")
 
 
@@ -644,6 +645,8 @@ def next_to_check(exclude_id=None):
     r = g.con.execute(f"SELECT id, url, title, company FROM jobs WHERE {CHECK_QUEUE} AND id!=? ORDER BY {CHECK_ORDER} LIMIT 1",
                       args).fetchone()
     n = g.con.execute(f"SELECT COUNT(*) FROM jobs WHERE {CHECK_QUEUE} AND id!=?", args).fetchone()[0]
+    if r:
+        db.set_setting(g.con, "check:last_next", r["id"])
     return r, n
 
 
@@ -656,6 +659,71 @@ def check_start():
         return redirect(url_for("dashboard"))
     db.log(g.con, "check:start", r["id"], f"{n} in queue")
     return redirect(r["url"])
+
+
+def _open_job_by_url(url):
+    nid = jobsmod.naukri_id(url or "")
+    return g.con.execute("SELECT * FROM jobs WHERE naukri_job_id=?", (nid,)).fetchone() if nid else None
+
+
+@app.route("/api/expired", methods=["POST"])
+def api_expired():
+    """Naukri sent you to '...-jobs?expJD=true' (job expired). Mark the job you were sent to as Expired so
+    Next job moves on instead of reopening it."""
+    key = config.secrets().get("CAPTURE_KEY")
+    if not key or request.headers.get("X-Capture-Key") != key:
+        return {"error": "Wrong or missing capture key."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    r = _open_job_by_url(str(d.get("job_url", ""))[:600])
+    if not r:
+        last = db.get_setting(g.con, "check:last_next")
+        r = g.con.execute("SELECT * FROM jobs WHERE id=?", (last,)).fetchone() if last else None
+    marked = None
+    if r and r["status"] in ("Discovered", "Shortlisted", "Saved"):
+        db.set_status(g.con, r["id"], "Expired", "Naukri shows 'job you are looking for is expired' " + str(d.get("page_url", ""))[:300])
+        allocate.allocate(g.con)
+        marked = f'{r["title"]} – {r["company"]}'
+    g.con.commit()
+    nxt, remaining = next_to_check(r["id"] if r else None)
+    g.con.commit()
+    return {"expired": marked, "next_url": nxt["url"] if nxt else None, "remaining": remaining}
+
+
+@app.route("/api/applied_list", methods=["POST"])
+def api_applied_list():
+    """Your Naukri 'Applied jobs' page, read in YOUR browser: every listed job already in the dashboard is
+    recorded as Applied, so it never comes up for checking or applying again. Nothing new is added."""
+    key = config.secrets().get("CAPTURE_KEY")
+    if not key or request.headers.get("X-Capture-Key") != key:
+        return {"error": "Wrong or missing capture key."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    ev = "Listed on your Naukri 'Applied jobs' page (" + db.ist_now().strftime("%d-%m-%Y %H:%M IST") + ")"
+    hit = set()
+    for u in (d.get("links") or [])[:500]:
+        r = _open_job_by_url(str(u)[:600])
+        if r and r["status"] != "Applied":
+            hit.add(r["id"])
+    lines = [re.sub(r"\s+", " ", x).strip().lower() for x in str(d.get("text", ""))[:200000].splitlines()]
+    lines = [x for x in lines if x]
+    open_rows = g.con.execute("SELECT * FROM jobs WHERE status NOT IN ('Applied','Duplicate Skipped')").fetchall()
+    for r in open_rows:
+        title, co = (r["title"] or "").strip().lower(), companies.normalize(r["company"] or "")
+        if not title or not co:
+            continue
+        for i, x in enumerate(lines):
+            if x == title and any(co and co in companies.normalize(y) for y in lines[i + 1:i + 4]):
+                hit.add(r["id"])
+                break
+    for jid in hit:
+        r = g.con.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+        jobsmod.mark_applied_external(g.con, dict(r), ev)
+    if hit:
+        allocate.allocate(g.con)
+    db.log(g.con, "check:applied-page", None, {"recorded": len(hit), "links": len(d.get("links") or [])})
+    g.con.commit()
+    nxt, remaining = next_to_check()
+    g.con.commit()
+    return {"recorded": len(hit), "next_url": nxt["url"] if nxt else None, "remaining": remaining}
 
 
 @app.route("/api/capture", methods=["POST"])

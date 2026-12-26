@@ -95,7 +95,7 @@
 
   const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const chip = (label, v) => `<span style="padding:2px 8px;border-radius:6px;font-weight:600;background:${v === 1 ? "#13a35a" : v === 0 ? "#d64545" : "#8a93a3"};color:#fff">${v === 1 ? "✓" : v === 0 ? "✗" : "?"} ${esc(label)}</span>`;
-  const btn = (txt, href, primary) => `<a href="${esc(href)}" style="padding:6px 12px;border-radius:8px;text-decoration:none;font-weight:700;${primary ? "background:#2f6fed;color:#fff" : "background:#fff;color:#14213d;border:1px solid #cfd6e3"}">${esc(txt)}</a>`;
+  const btn = (txt, href, primary) => `<a href="${esc(href)}"${primary ? " data-cm-next" : ""} style="padding:6px 12px;border-radius:8px;text-decoration:none;font-weight:700;${primary ? "background:#2f6fed;color:#fff" : "background:#fff;color:#14213d;border:1px solid #cfd6e3"}">${esc(txt)}</a>`;
 
   // Jobs opened in this tab, oldest first – lets "Previous job" go back even after Next jumped around.
   function trail() {
@@ -107,6 +107,50 @@
     t = t.slice(-50);
     try { sessionStorage.setItem("cmTrail", JSON.stringify(t)); } catch (e) { /* storage full: no Previous */ }
     return t.length > 1 ? t[t.length - 2] : null;
+  }
+
+  document.addEventListener("click", e => {
+    const a = e.target.closest && e.target.closest("a[data-cm-next]");
+    if (a) try { sessionStorage.setItem("cmPending", a.getAttribute("href")); } catch (err) { /* ignore */ }
+  }, true);
+
+  const nextBar = (msg, res, tone) => banner(msg + `<span style="margin-left:auto"></span>` +
+    (res.next_url ? btn(`Next job → (${res.remaining} left)`, res.next_url, true) : "<b>All jobs verified ✓</b>") +
+    `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, tone);
+
+  // Naukri sends an expired job to '<role>-jobs?expJD=true' ("Job you are looking for is expired").
+  let expiredDone = "";
+  function checkExpired() {
+    if (expiredDone === location.href) return true;
+    const exp = /[?&]expJD=true/i.test(location.search) ||
+      /job you are looking for is expired/i.test((document.body && document.body.innerText || "").slice(0, 5000));
+    if (!exp) return false;
+    expiredDone = location.href;
+    let pending = "";
+    try { pending = sessionStorage.getItem("cmPending") || ""; sessionStorage.removeItem("cmPending"); } catch (e) { /* ignore */ }
+    chrome.runtime.sendMessage({ type: "expired", data: { job_url: pending, page_url: location.href } }, res => {
+      if (!res || res.paused) return;
+      if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)}`, "warn"); return; }
+      nextBar(`<b>Career Manager</b> <b style="color:#a86400">This job has expired on Naukri</b>` +
+        (res.expired ? ` – <i>${esc(res.expired)}</i> removed from your lists.` : "."), res, "warn");
+    });
+    return true;
+  }
+
+  // Your Naukri "Applied jobs" page: record every job listed there as Applied (only jobs already in the dashboard).
+  let appliedKey = "";
+  function checkAppliedPage() {
+    const links = [...new Set([...document.querySelectorAll("a[href*='job-listings-']")].map(a => a.href.split(/[?#]/)[0]))];
+    const text = (document.body && document.body.innerText || "");
+    const key = links.length + "|" + text.length;
+    if (key === appliedKey || text.length < 200) return;
+    appliedKey = key;
+    chrome.runtime.sendMessage({ type: "applied_list", data: { page_url: location.href, links, text: text.slice(0, 200000) } }, res => {
+      if (!res || res.paused) return;
+      if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)}`, "warn"); return; }
+      nextBar(`<b>Career Manager</b> Applied-jobs page read: <b>${res.recorded}</b> job(s) in your dashboard recorded as Applied ` +
+        `(never shown or checked again). Scroll down to load more and they are read too.`, res, "info");
+    });
   }
 
   function show(res) {
@@ -233,7 +277,10 @@
   }
 
   function check() {
+    if (/naukri\.com\/myapply/i.test(location.href)) { checkAppliedPage(); return; }
+    if (checkExpired()) return;
     if (/naukri\.com\/job-listings-/.test(location.href)) {
+      try { sessionStorage.removeItem("cmPending"); } catch (e) { /* ignore */ }
       if (location.href === lastUrl) return;
       lastUrl = location.href;
       capture(0);

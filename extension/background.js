@@ -2,7 +2,7 @@
 const DEFAULT_BASE = "http://localhost:9401";
 try { importScripts("config.js"); } catch (e) { /* no preset: use the Options page */ }
 const PRESET = self.PRESET || {};
-const ENDPOINT = { capture: "/api/capture", capture_list: "/api/capture_list" };
+const ENDPOINT = { capture: "/api/capture", capture_list: "/api/capture_list", expired: "/api/expired", applied_list: "/api/applied_list" };
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (!ENDPOINT[msg.type]) return false;

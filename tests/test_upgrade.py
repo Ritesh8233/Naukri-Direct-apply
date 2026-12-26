@@ -252,4 +252,35 @@ c.post("/companies?show=all", data={"_csrf": "t", f"cat:{key}": "startup"})
 assert companies.category_of(con, "NewCo1 Labs") == "startup"
 ok("19. dashboard shows Section A/B with company counts; only ✓✓ jobs listed; tabs/filters render; manual classification saved")
 
+# expired job: Naukri redirects to '...-jobs?expJD=true'; Next must move on, never reopen it
+reset()
+e1, e2 = mk("ForExp1", "foreign_mnc", 1), mk("ForExp2", "foreign_mnc", 1)
+other = mk("Mystery Labs", None, 1)           # unknown company type -> not a section candidate
+allocate.allocate(con); con.commit()
+with web.app.test_request_context():
+    from flask import g
+    g.con = db.connect()
+    first, n0 = web.next_to_check()
+    g.con.commit()
+assert first["id"] == e1 and n0 == 2, (first["id"], n0)
+ok("queue holds only Foreign/Indian MNC candidates (unknown-company job not sent for checking)")
+r = api.post("/api/expired", headers=H, json={"job_url": "", "page_url": "https://www.naukri.com/ai-jobs?expJD=true"}).get_json()
+assert con.execute("SELECT status FROM jobs WHERE id=?", (e1,)).fetchone()[0] == "Expired", r
+assert r["next_url"] == con.execute("SELECT url FROM jobs WHERE id=?", (e2,)).fetchone()[0] and r["remaining"] == 1, r
+ok("expired job (redirect, no URL) marked Expired; Next job moves to the next one")
+r = api.post("/api/expired", headers=H, json={"job_url": con.execute("SELECT url FROM jobs WHERE id=?", (e2,)).fetchone()[0]}).get_json()
+assert con.execute("SELECT status FROM jobs WHERE id=?", (e2,)).fetchone()[0] == "Expired" and r["next_url"] is None, r
+ok("expired job identified from the Next link the extension remembered")
+
+# Naukri 'Applied jobs' page
+reset()
+p1, p2, p3 = mk("Protiviti", "foreign_mnc", 1, title="ML Data Scientist"), mk("EY", "foreign_mnc", 1, title="Data Scientist"), mk("SHL", "foreign_mnc", 1)
+allocate.allocate(con); con.commit()
+u1 = con.execute("SELECT url FROM jobs WHERE id=?", (p1,)).fetchone()[0]
+r = api.post("/api/applied_list", headers=H, json={"page_url": "https://www.naukri.com/myapply/historypage", "links": [u1],
+              "text": "Applied jobs\nData Scientist\nEY\nNoida\nApplied 2 days ago\nSomething Else\nOther Co"}).get_json()
+st = {j: con.execute("SELECT status FROM jobs WHERE id=?", (j,)).fetchone()[0] for j in (p1, p2, p3)}
+assert r["recorded"] == 2 and st[p1] == "Applied" and st[p2] == "Applied" and st[p3] != "Applied", (r, st)
+ok("Naukri 'Applied jobs' page: listed jobs recorded Applied (by link and by title + company); others untouched")
+
 print(f"UPGRADE TESTS OK ({len(PASSED)} checks)")
