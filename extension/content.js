@@ -97,6 +97,18 @@
   const chip = (label, v) => `<span style="padding:2px 8px;border-radius:6px;font-weight:600;background:${v === 1 ? "#13a35a" : v === 0 ? "#d64545" : "#8a93a3"};color:#fff">${v === 1 ? "✓" : v === 0 ? "✗" : "?"} ${esc(label)}</span>`;
   const btn = (txt, href, primary) => `<a href="${esc(href)}" style="padding:6px 12px;border-radius:8px;text-decoration:none;font-weight:700;${primary ? "background:#2f6fed;color:#fff" : "background:#fff;color:#14213d;border:1px solid #cfd6e3"}">${esc(txt)}</a>`;
 
+  // Jobs opened in this tab, oldest first – lets "Previous job" go back even after Next jumped around.
+  function trail() {
+    const here = location.href.split("#")[0];
+    let t = [];
+    try { t = JSON.parse(sessionStorage.getItem("cmTrail") || "[]"); } catch (e) { t = []; }
+    const i = t.indexOf(here);
+    if (i >= 0) t = t.slice(0, i + 1); else t.push(here);
+    t = t.slice(-50);
+    try { sessionStorage.setItem("cmTrail", JSON.stringify(t)); } catch (e) { /* storage full: no Previous */ }
+    return t.length > 1 ? t[t.length - 2] : null;
+  }
+
   function show(res) {
     if (res.paused) return;
     if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)} <span data-close style="margin-left:auto;cursor:pointer;font-weight:700">✕</span>`, "warn"); return; }
@@ -110,6 +122,7 @@
     const [verdict, tone] = res.outcome === "rejected_before" ? ["<b>You rejected this job earlier</b>", "info"]
       : (V[res.verdict] || [res.eligible ? V.match[0] : V.not_verified[0], res.eligible ? "ok" : "warn"]);
     const method = res.app_method === "company" ? "Company website" : res.app_method === "direct" ? "Naukri Direct Apply" : "";
+    const prev = trail();
     const meta = [res.company_category, res.target_group ? "in today's " + res.target_group + " list" : "", method].filter(Boolean).join(" · ");
     banner(
       `<b>Career Manager</b> ${verdict} ` +
@@ -117,6 +130,7 @@
       chip("Early Applicant", n["Early Applicant"]) +
       (meta ? `<span style="opacity:.75">${esc(meta)}</span>` : "") +
       `<span style="margin-left:auto"></span>` +
+      (prev ? btn("← Previous job", prev, false) : "") +
       btn("Open in dashboard", res.job_url, false) +
       (res.next_url ? btn(`Next job → (${res.remaining} left)`, res.next_url, true) : `<b>All jobs verified ✓</b>`) +
       `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, tone);
