@@ -33,9 +33,9 @@
 
 <div class="panel">
   <b>Step 1 · Find jobs on Naukri</b>
-  <span class="small muted">Each link already sets <b>Experience 3 yrs</b> and the <b>Freshness</b> shown. On the Naukri page, tick the left-hand <b>Company type</b> filter named in brackets (it is not in the link — the extension reads which one you ticked), then scroll / go to the next page: every card is saved.</span>
+  <span class="small muted">Each link sets <b>Experience 3 yrs</b>, the <b>Freshness</b> shown and, where noted, Naukri’s <b>Company type</b> filter. Open it, scroll / go to the next page: every card is saved and its company recorded with the type Naukri filtered on.</span>
   {% for p in searches %}
-  <div style="margin-top:8px"><b>{{ p.label }}</b> <span class="small muted">(target {{ p.target }} · tick Naukri “Company type: {{ p.naukri_type }}”{% if p.group=='established' %} or “Foreign MNC” / “Indian MNC” — never “Startup”{% endif %})</span>
+  <div style="margin-top:8px"><b>{{ p.label }}</b> <span class="small muted">(target {{ p.target }} · {% if p.in_link %}Company type “{{ p.naukri_type }}” is already set by the link{% else %}tick Naukri “Company type: {{ p.naukri_type }}” on the page{% endif %})</span>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
     {% for l in p.links %}<span class="small" style="border:1px solid #d5dbe6;border-radius:8px;padding:3px 8px">{{ l.kw }}:
       {% for a, u in l.ages %}<a href="{{ u }}" target="_blank" rel="noopener">{{ a }} day{{ 's' if a>1 }} ↗</a>{{ ' · ' if not loop.last }}{% endfor %}</span>{% endfor %}

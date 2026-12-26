@@ -29,6 +29,11 @@ assert.deepStrictEqual(r, { Keyskills: null, "Work Experience": null });
 r = T.decide([{ name: "Keyskills", cls: "", colors: [], hasIcon: false }, { name: "Location", cls: "", colors: [G], hasIcon: true }]);
 assert.strictEqual(r.Keyskills, null, "no icon found -> not verified even if others are green");
 
+// real Naukri page (Movate, 26-12-2026): ni-icon-check_circle rgb(71, 183, 73) / ni-icon-crossMatchscore
+r = T.decide(["Early Applicant", "Keyskills", "Location"].map(n => ({ name: n, cls: "styles_MS__details__iS7mj ni-icon-check_circle", colors: ["rgb(71, 183, 73)", "rgb(0, 0, 0)"], hasIcon: true }))
+  .concat([{ name: "Work Experience", cls: "styles_MS__details__iS7mj ni-icon-crossMatchscore", colors: ["rgb(0, 0, 0)"], hasIcon: true }]));
+assert.deepStrictEqual(r, { "Early Applicant": 1, Keyskills: 1, Location: 1, "Work Experience": 0 });
+
 // transparent green does not count
 assert.strictEqual(T.isGreen("rgba(26, 160, 83, 0)"), false);
 assert.strictEqual(T.isGreen("rgb(26, 160, 83)"), true);

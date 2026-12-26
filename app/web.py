@@ -223,6 +223,10 @@ SEARCH_KEYWORDS = ["AI Engineer", "Generative AI Engineer", "AI ML Engineer", "M
                    "LLM Engineer", "Data Scientist"]
 # What each group asks Naukri for. Company type is NOT put in the link (its URL parameter is not verified);
 # you tick it in Naukri's left-hand "Company type" filter and the extension records which one you ticked.
+# Naukri "Company type" codes, confirmed on 26-12-2026 by opening each link and reading which filter
+# Naukri ticked: 213 = Foreign MNC, 211 = Corporate, 62 = Startup, 63 = Others. Indian MNC: code not
+# confirmed yet -> that link has no code; tick "Indian MNC" on the page (the extension records it).
+NAUKRI_COMPANY_TYPE = {"Foreign MNC": "213", "Corporate": "211"}
 SEARCH_PLAN = [
     ("foreign_mnc", "Foreign MNC", [3]),
     ("indian_mnc", "Indian MNC", [1, 3, 7]),
@@ -238,8 +242,11 @@ def naukri_searches():
         for kw in kws:
             slug = re.sub(r"[^a-z0-9]+", "-", kw.lower()).strip("-")
             base = f"https://www.naukri.com/{slug}-jobs?k={quote(kw)}&experience=3"
+            if naukri_type in NAUKRI_COMPANY_TYPE:
+                base += "&qbusinessSize=" + NAUKRI_COMPANY_TYPE[naukri_type]
             links.append({"kw": kw, "ages": [(a, base + f"&jobAge={a}") for a in ages]})
         plan.append({"group": group, "label": allocate.GROUP_LABEL[group], "naukri_type": naukri_type,
+                     "in_link": naukri_type in NAUKRI_COMPANY_TYPE,
                      "target": allocate.TARGETS[group], "links": links})
     return plan
 

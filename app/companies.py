@@ -63,7 +63,8 @@ SEED = {
         "Standard Chartered", "Societe Generale", "BNP Paribas", "Natwest", "Lloyds", "Ford", "Volvo",
         "Renault Nissan", "Nissan", "Toyota", "Hitachi", "Fujitsu", "NEC", "Canon", "Panasonic", "Kyndryl",
         "Conduent", "Concentrix", "Teleperformance", "Sutherland", "Boston Consulting Group", "BCG",
-        "McKinsey", "Bain", "Motorola Solutions", "Computacenter", "Protiviti", "Robert Half", "Mphasis",  # Mphasis: moved below
+        "McKinsey", "Bain", "Motorola Solutions", "Computacenter", "Protiviti", "Robert Half", "SHL",
+        "TE Connectivity", "Staples", "Mphasis",  # Mphasis: moved below
     ],
     "indian_mnc": [
         "TCS", "Tata Consultancy Services", "Infosys", "Wipro", "HCL", "HCLTech", "Tech Mahindra", "LTIMindtree",
@@ -80,7 +81,7 @@ SEED = {
 SEED["foreign_mnc"].remove("Mphasis")
 SEED["indian_mnc"].append("Mphasis")
 # Large, established Indian companies that are not usually called MNCs
-SEED["est_indian"] = ["Bajaj Finance", "Swiggy", "Zomato", "Eternal", "Paytm", "One97 Communications", "Nykaa",
+SEED["est_indian"] = ["Bajaj Finance", "Easemytrip", "EaseMyTrip", "Tata iQ", "Swiggy", "Zomato", "Eternal", "Paytm", "One97 Communications", "Nykaa",
                       "PolicyBazaar", "PB Fintech", "Naukri", "Info Edge India"]
 
 
