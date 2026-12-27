@@ -6,6 +6,7 @@ Section A  foreign_mnc  Company type "Foreign MNC"   target 20 different compani
 Section B  indian_mnc   Company type "Indian MNC"    target 20 different companies
 Section C  other        no Company type filter       fills ONLY what A + B are short of (same rule: ✓ Keyskills AND
                         ✓ Work Experience; Early Applicant / Location not required – your rule of 27 Dec 2026)
+Daily total: 50 jobs on the dashboard by 10:00 IST (owner, 27 Dec 2026): A up to 20, B up to 20, C fills the rest.
 One job per company (the freshest). Never padded: a shortfall is reported.
 
 Roles (your Naukri preferred roles): Data Scientist first, then AI Engineer, Agentic AI Engineer,
@@ -16,7 +17,8 @@ import re
 
 from . import companies, db, jobs as jobsmod, matcher
 
-TARGETS = {"foreign_mnc": 20, "indian_mnc": 20, "other": 0}   # "other" target = shortfall of A + B
+TARGETS = {"foreign_mnc": 20, "indian_mnc": 20, "other": 0}   # "other" target = DAILY_TOTAL - what A + B show
+DAILY_TOTAL = 50
 MAIN = ("foreign_mnc", "indian_mnc")
 GROUP_LABEL = {"foreign_mnc": "Foreign MNC", "indian_mnc": "Indian MNC",
                "other": "Other companies (fills the gap)"}
@@ -130,7 +132,7 @@ def allocate(con, have=None):
 def _target(con, group):
     if group != "other":
         return TARGETS[group]
-    return max(0, sum(TARGETS[g] - section_summary(con, g)["companies"] for g in MAIN))
+    return max(0, DAILY_TOTAL - sum(min(TARGETS[g], section_summary(con, g)["companies"]) for g in MAIN))
 
 
 def section_summary(con, group):
@@ -163,7 +165,7 @@ def section_summary(con, group):
 
 def group_counts(con):
     out = {g: {k: v for k, v in section_summary(con, g).items() if k != "rows"} for g in TARGETS}
-    main_target = sum(TARGETS[g] for g in MAIN)
+    main_target = DAILY_TOTAL
     out["total"] = {"label": "Total", "target": main_target,
                     "companies": sum(out[g]["companies"] for g in TARGETS),
                     "jobs": sum(out[g]["jobs"] for g in TARGETS),

@@ -116,7 +116,7 @@ assert not (set(group("foreign_mnc")) | set(group("indian_mnc"))) & {st, est, un
 assert {st, est, unk} <= set(group("other")), "non-MNC companies go to the fallback section C"
 assert companies.category_of(con, "Mystery Pvt Ltd") == "unknown"
 green(st, est, unk)
-assert set(shown("other")) == {st, est, unk} and allocate.section_summary(con, "other")["target"] == 40
+assert set(shown("other")) == {st, est, unk} and allocate.section_summary(con, "other")["target"] == 50
 ok("7. startups / corporates / unknown never in the MNC sections; in C with ✓ Keyskills + ✓ Work Experience (no extra tick needed)")
 
 reset()
