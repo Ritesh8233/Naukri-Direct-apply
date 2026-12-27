@@ -363,7 +363,8 @@ def parse_search_card(url, title, text):
     start = lines.index(title) + 1 if title in lines else 0
     for cand in lines[start:start + 4]:
         if not re.search(r"\d+\s*(-|–)\s*\d+\s*yrs|reviews?$|^\d(\.\d)?$|₹|not disclosed|^\d+$", cand, re.I):
-            job["company"] = cand
+            if not re.search(r"(\.\.\.|…)$", cand):   # cut-off name on a suggestion card
+                job["company"] = cand
             break
     city_re = _city_re()
     for cand in lines[start:]:

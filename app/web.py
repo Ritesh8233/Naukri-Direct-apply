@@ -839,6 +839,8 @@ def api_capture_list():
         if not job["title"]:
             continue
         job["search_freshness"] = freshness
+        if d.get("suggestions"):
+            job["source"] = "suggested"
         if page_cat:
             job["search_company_type"] = page_cat
             if job.get("company"):

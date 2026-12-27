@@ -79,7 +79,12 @@ def _candidates(con, have):
     out = []
     for r in rows:
         grp = _group(companies.category_of(con, r["company"]))
-        if not role_ok(r["title"]) or not exp_fits(r["experience_text"], have) or not title_ok(r["title"], r["experience_text"], have):
+        if not role_ok(r["title"]):
+            continue
+        # Experience not on the card (right-hand "Jobs you might be interested in"): check the job page first;
+        # once checked, the page's experience must fit like any other job.
+        exp_unknown = matcher.parse_experience(r["experience_text"] or "")[0] is None and r["verify_state"] != "verified"
+        if not exp_unknown and (not exp_fits(r["experience_text"], have) or not title_ok(r["title"], r["experience_text"], have)):
             continue
         age = jobsmod.age_days(r)
         if age is None or age > TIERS[-1]:

@@ -231,4 +231,22 @@ for t in ("Data Analyst", "Python Developer", "Sr Consultant - AI AND DATA"):
     assert not allocate.role_ok(t), t
 ok("11 only your roles (Data Scientist, AI / Agentic / Gen AI / ML Engineer); Data Engineer, Analyst, Python Dev skipped")
 
+# 12. right-hand suggestions: cut-off company names are not kept; no experience on the card -> queued for
+#     checking; after the check the job page's experience must fit; one job per company still holds
+card = jobs.parse_search_card("https://www.naukri.com/job-listings-full-stack-genai-engineer-learntube-241226023580",
+                              "Full Stack GenAI Engineer",
+                              "Full Stack GenAI Engineer\nLearnTube.ai (Backed by G...\nMumbai (All Areas)\nPosted 2 days ago")
+assert not card.get("company") and card["posted_text"].endswith("2 days ago") and card.get("posted_date"), card
+r = c.post("/api/capture_list", headers={"X-Capture-Key": "ck"}, json={
+    "page_url": "https://www.naukri.com/job-listings-python-ai-engineer-learntube-241226023579", "suggestions": True,
+    "company_types": [], "cards": [{"url": card["url"], "title": card["title"],
+                                    "text": "Full Stack GenAI Engineer\nLearnTube.ai (Backed by G...\nMumbai (All Areas)\nPosted 2 days ago"}]})
+assert r.status_code == 200, r.data
+sj = con.execute("SELECT * FROM jobs WHERE url=?", (card["url"],)).fetchone()
+assert sj["source"] == "suggested" and sj["target_group"] is not None, dict(sj)
+con.execute("UPDATE jobs SET verify_state='verified', nk_keyskills=1, nk_experience=1, experience_text='0-2 Yrs' WHERE id=?", (sj["id"],))
+allocate.allocate(con)
+assert con.execute("SELECT target_group FROM jobs WHERE id=?", (sj["id"],)).fetchone()[0] is None
+ok("12 right-hand suggestions saved (cut-off company names dropped); unknown experience is checked first, then must fit")
+
 print(f"AGENT TESTS OK ({len(PASSED)} checks)")

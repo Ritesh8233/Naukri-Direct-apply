@@ -245,7 +245,15 @@
         applied: h1 ? appliedOnPage(h1) : false,
         diag: box ? "" : diagHtml()
       }
-    }, res => { show(res); autoClose(); });
+    }, res => { show(res); saveSuggestions(); autoClose(); });
+  }
+
+  // "Jobs you might be interested in" on the right of a job page: saved as leads (same checks as search results).
+  function saveSuggestions() {
+    const here = jobIdOf(location.href);
+    const cards = readCards().filter(c => jobIdOf(c.url) !== here);
+    if (!cards.length) return;
+    chrome.runtime.sendMessage({ type: "capture_list", data: { page_url: location.href, cards, company_types: [], suggestions: true } }, () => {});
   }
 
   // ---------- search-results pages (e.g. Freshness: Last 3 days) ----------
