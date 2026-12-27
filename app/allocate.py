@@ -26,9 +26,9 @@ YEARS = 3.4
 # computer vision, NLP, applied AI. A title must name one of these; interns / trainees never qualify.
 ROLE = re.compile(r"\b(ai|a\.i\.|ml|machine learning|deep learning|gen ?ai|generative|llm|llmops|mlops|agentic|"
                   r"nlp|natural language|computer vision|cv engineer|vision engineer|data scien\w*|data analy\w*|"
-                  r"data engineer\w*|analytics engineer|python|artificial intelligence|applied scientist|"
+                  r"analytics engineer|python|artificial intelligence|applied scientist|"
                   r"research scientist|decision scien\w*|business intelligence|bi developer|etl developer|big data)\b", re.I)
-NOT_ROLE = re.compile(r"\b(intern|internship|trainee|apprentice|fresher)\b", re.I)
+NOT_ROLE = re.compile(r"\b(intern|internship|trainee|apprentice|fresher|data engineer\w*)\b", re.I)  # Data Engineer titles: skipped (your rule, 27 Dec)
 
 
 def _total_years():

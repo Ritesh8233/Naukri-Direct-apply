@@ -221,4 +221,12 @@ q = c.get("/")
 assert q.status_code == 200 and b"1 freshest job each" in q.data
 ok("10 dashboard: one job per company (the freshest, 1 day old), 2 older Globex jobs hidden")
 
+# 11. Data Engineer titles are skipped (rule of 27 Dec 2026); other roles unaffected
+for t in ("Data Engineer", "Associate Data Engineer", "Senior Big Data Engineer", "ODI Data Engineer",
+          "Data Engineer (Microsoft Fabric)"):
+    assert not allocate.role_ok(t), t
+for t in ("AI Engineer", "Data Scientist", "Data Analyst", "Senior Engineer, Big Data Cloud Engineer", "ML Engineer"):
+    assert allocate.role_ok(t), t
+ok("11 Data Engineer titles skipped; AI / Data Scientist / Data Analyst roles still shown")
+
 print(f"AGENT TESTS OK ({len(PASSED)} checks)")

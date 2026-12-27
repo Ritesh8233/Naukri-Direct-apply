@@ -212,7 +212,7 @@ def dashboard():
 
 
 SEARCH_KEYWORDS = ["AI ML Engineer", "Generative AI Engineer", "LLM Engineer", "Agentic AI Engineer",
-                   "Machine Learning Engineer", "Data Scientist", "Python Developer", "Data Engineer",
+                   "Machine Learning Engineer", "Data Scientist", "Python Developer",
                    "Computer Vision Engineer", "NLP Engineer", "Data Analyst", "Applied AI Engineer"]
 # Naukri "Company type" codes, confirmed on 26-12-2026 by opening each link and reading which filter
 # Naukri ticked: 213 = Foreign MNC, 211 = Corporate, 62 = Startup, 63 = Others. Indian MNC: code not

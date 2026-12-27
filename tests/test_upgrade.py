@@ -287,10 +287,10 @@ assert r["recorded"] == 2 and st[p1] == "Applied" and st[p2] == "Applied" and st
 ok("Naukri 'Applied jobs' page: listed jobs recorded Applied (by link and by title + company); others untouched")
 
 # role list: off-role titles never checked or shown
-for t_ in ("AI / ML Engineer", "Associate Data Engineer", "Data Scientist II, Community Growth", "Generative AI Engineer",
+for t_ in ("AI / ML Engineer", "Data Scientist II, Community Growth", "Generative AI Engineer",
            "Python Developer", "NLP Engineer", "Computer Vision Engineer", "Data Analyst", "Agentic AI Engineer"):
     assert allocate.role_ok(t_), t_
-for t_ in ("Pricing Audit Specialist", "Summer 2027 Intern- Technical Support", "Scientist Materials", "Test Lead",
+for t_ in ("Pricing Audit Specialist", "Associate Data Engineer", "Summer 2027 Intern- Technical Support", "Scientist Materials", "Test Lead",
            "AI Intern", "Mail Room Executive"):
     assert not allocate.role_ok(t_), t_
 reset()
