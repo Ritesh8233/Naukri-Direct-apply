@@ -1,34 +1,36 @@
 """Dashboard sections – STRICT: only jobs where Naukri itself shows ✓ Keyskills AND ✓ Work Experience.
+(Rules set by the owner on 27 Dec 2026.)
 
-Section A  foreign_mnc  target 30 different companies
-Section B  indian_mnc   target 20 different companies
+Naukri filters, always: Experience 3 years; Freshness 3 days, widened to 7 days only when a section is short.
+Section A  foreign_mnc  Company type "Foreign MNC"   target 20 different companies
+Section B  indian_mnc   Company type "Indian MNC"    target 20 different companies
+Section C  other        no Company type filter       fills ONLY what A + B are short of, and a job there also
+                        needs ✓ Early Applicant OR ✓ Location on Naukri (stricter, because the company type is unknown)
+One job per company (the freshest). Never padded: a shortfall is reported.
 
-Freshness: jobs posted in the last 3 days; only if a section has fewer companies than its target,
-widen to 7 days, then to 15 days. Never lower the criteria to reach a target – a shortfall is reported.
-
-A job is a CANDIDATE (goes into the hidden verification queue, never shown as a listing) when:
-  open status · company type Foreign/Indian MNC · posted within 15 days · experience asks < 5 years and
-  allows 3 years · not a senior/lead/architect/manager/principal title unless its experience fits you ·
-  not already confirmed ✗ by Naukri.
-A candidate is DISPLAYED only after Naukri showed ✓ Keyskills and ✓ Work Experience on its job page.
+Roles (your Naukri preferred roles): Data Scientist first, then AI Engineer, Agentic AI Engineer,
+Gen AI Engineer, Machine Learning Engineer. Nothing else (no Data Engineer, Data Analyst, Python Developer...).
+A candidate goes into the hidden check queue; it is DISPLAYED only after Naukri showed ✓✓ on its job page.
 """
 import re
 
 from . import companies, db, jobs as jobsmod, matcher
 
-TARGETS = {"foreign_mnc": 30, "indian_mnc": 20}         # different companies with at least one ✓✓ job
-GROUP_LABEL = {"foreign_mnc": "Foreign MNC", "indian_mnc": "Indian MNC"}
-TIERS = (3, 7, 15)
+TARGETS = {"foreign_mnc": 20, "indian_mnc": 20, "other": 0}   # "other" target = shortfall of A + B
+MAIN = ("foreign_mnc", "indian_mnc")
+GROUP_LABEL = {"foreign_mnc": "Foreign MNC", "indian_mnc": "Indian MNC",
+               "other": "Other companies (fills the gap; needs ✓ Early Applicant or ✓ Location too)"}
+TIERS = (3, 7)
 OPEN = ("Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved")
 SENIOR = re.compile(r"\b(senior|sr|lead|architect|manager|principal|head|director|vp|staff)\b", re.I)
 YEARS = 3.4
-# Your role list: AI/ML, GenAI, LLM, Agentic AI, Python developer, ML engineer, data scientist / analyst / engineer,
-# computer vision, NLP, applied AI. A title must name one of these; interns / trainees never qualify.
-ROLE = re.compile(r"\b(ai|a\.i\.|ml|machine learning|deep learning|gen ?ai|generative|llm|llmops|mlops|agentic|"
-                  r"nlp|natural language|computer vision|cv engineer|vision engineer|data scien\w*|data analy\w*|"
-                  r"analytics engineer|python|artificial intelligence|applied scientist|"
-                  r"research scientist|decision scien\w*|business intelligence|bi developer|etl developer|big data)\b", re.I)
-NOT_ROLE = re.compile(r"\b(intern|internship|trainee|apprentice|fresher|data engineer\w*)\b", re.I)  # Data Engineer titles: skipped (your rule, 27 Dec)
+# Title must name one of your roles: Data Scientist / AI Engineer / Agentic AI / Gen AI / ML Engineer ...
+ROLE_TOPIC = re.compile(r"\b(data scien\w*|machine learning|ml|ai|a\.i\.|gen ?ai|generative|agentic|llm|"
+                        r"artificial intelligence)\b", re.I)
+# ... and be an engineer / scientist / developer job (not consultant, analyst, researcher, manager ...).
+ROLE_KIND = re.compile(r"\b(engineer\w*|scientist\w*|science|developer\w*)\b", re.I)
+NOT_ROLE = re.compile(r"\b(intern|internship|trainee|apprentice|fresher|data engineer\w*|data analy\w*|"
+                      r"business intelligence|bi developer|etl)\b", re.I)
 
 
 def _total_years():
@@ -41,8 +43,7 @@ def _total_years():
 
 def exp_fits(text, have=None):
     """Experience asked must include YOUR experience (about 3.4 years) and must not demand 5+ years.
-    '3-8 Yrs' yes · '2-7' yes · '2-5' yes · '3-7' yes · '2-4' yes · '0-3' no (Naukri shows ✗ Work Experience) ·
-    '0-2' no · '5-10' no · unknown -> no."""
+    '3-8 Yrs' yes · '2-7' yes · '2-5' yes · '2-4' yes · '0-3' no · '0-2' no · '5-10' no · unknown -> no."""
     lo, hi = matcher.parse_experience(text or "")
     if lo is None:
         return False
@@ -63,8 +64,12 @@ def title_ok(title, exp_text, have=None):
 
 
 def role_ok(title):
-    """The job title must be one of your target roles (not e.g. 'Pricing Audit Specialist' or 'Test Lead')."""
-    return bool(ROLE.search(title or "")) and not NOT_ROLE.search(title or "")
+    t = title or ""
+    return bool(ROLE_TOPIC.search(t)) and bool(ROLE_KIND.search(t)) and not NOT_ROLE.search(t)
+
+
+def _group(cat):
+    return cat if cat in MAIN else "other"
 
 
 def _candidates(con, have):
@@ -73,15 +78,13 @@ def _candidates(con, have):
         "AND COALESCE(nk_keyskills,1)=1 AND COALESCE(nk_experience,1)=1", OPEN).fetchall()
     out = []
     for r in rows:
-        cat = companies.category_of(con, r["company"])
-        if cat not in TARGETS:
-            continue
+        grp = _group(companies.category_of(con, r["company"]))
         if not role_ok(r["title"]) or not exp_fits(r["experience_text"], have) or not title_ok(r["title"], r["experience_text"], have):
             continue
         age = jobsmod.age_days(r)
         if age is None or age > TIERS[-1]:
             continue
-        out.append((r, age, cat))
+        out.append((r, age, grp))
     out.sort(key=lambda x: (x[1], -(x[0]["match_pct"] or 0), x[0]["id"]))
     return out
 
@@ -98,30 +101,42 @@ def is_green(r):
     return r["verify_state"] == "verified" and r["nk_keyskills"] == 1 and r["nk_experience"] == 1
 
 
+def shows(r, group):
+    """Displayed in its section: ✓✓, and for Section C also ✓ Early Applicant or ✓ Location."""
+    if not is_green(r):
+        return False
+    return group != "other" or r["nk_early"] == 1 or r["nk_location"] == 1
+
+
 def allocate(con, have=None):
     """Mark every candidate with its section (target_group) and queue order (group_rank)."""
     have = have if have is not None else _total_years()
     cands = _candidates(con, have)
     con.execute("UPDATE jobs SET target_group=NULL, group_rank=NULL WHERE target_group IS NOT NULL")
     rank = {g: 0 for g in TARGETS}
-    for r, age, cat in cands:
-        rank[cat] += 1
-        con.execute("UPDATE jobs SET target_group=?, group_rank=? WHERE id=?", (cat, rank[cat], r["id"]))
-    summary = {g: {k: v for k, v in section_summary(con, g).items() if k != "rows"} for g in TARGETS}
-    summary["total"] = {"companies": sum(s["companies"] for s in summary.values()),
-                        "jobs": sum(s["jobs"] for s in summary.values()), "target": sum(TARGETS.values())}
+    for r, age, grp in cands:
+        rank[grp] += 1
+        con.execute("UPDATE jobs SET target_group=?, group_rank=? WHERE id=?", (grp, rank[grp], r["id"]))
+    summary = group_counts(con)
     db.log(con, "allocate", None, summary)
     return summary
 
 
+def _target(con, group):
+    if group != "other":
+        return TARGETS[group]
+    return max(0, sum(TARGETS[g] - section_summary(con, g)["companies"] for g in MAIN))
+
+
 def section_summary(con, group):
-    """The ✓✓ jobs shown in a section, using the freshness tiers, plus honest counts."""
+    """The jobs shown in a section, using the freshness tiers, plus honest counts."""
+    target = _target(con, group)
     rows = [r for r in con.execute("SELECT * FROM jobs WHERE target_group=? ORDER BY group_rank", (group,))]
-    green = [r for r in rows if is_green(r)]
+    ok = [r for r in rows if shows(r, group)]
     window, shown = TIERS[0], []
     for window in TIERS:
-        shown = [r for r in green if _age(r) <= window]
-        if len({r["company_norm"] for r in shown}) >= TARGETS[group]:
+        shown = [r for r in ok if _age(r) <= window]
+        if len({r["company_norm"] for r in shown}) >= target:
             break
     # One job per company: the freshest; equal age -> higher weighted (AI) match -> lower id.
     score = {r[0]: r[1] for r in con.execute("SELECT job_id, score FROM job_analysis")}
@@ -130,17 +145,23 @@ def section_summary(con, group):
         best.setdefault(r["company_norm"] or r["company"], r)
     hidden = len(shown) - len(best)
     shown = sorted(best.values(), key=lambda r: (_age(r), -(score.get(r["id"]) or 0)))
+    if group == "other":
+        shown = shown[:target]  # C only fills the gap left by A and B
     return {
-        "label": GROUP_LABEL[group], "target": TARGETS[group], "window_days": window,
+        "group": group, "label": GROUP_LABEL[group], "target": target, "window_days": window,
         "companies": len(shown), "jobs": len(shown), "same_company_hidden": hidden,
         "to_verify": sum(1 for r in rows if r["verify_state"] != "verified"),
-        "shortfall": max(0, TARGETS[group] - len({r["company_norm"] for r in shown})),
+        "shortfall": max(0, target - len(shown)),
         "rows": shown,
     }
 
 
 def group_counts(con):
     out = {g: {k: v for k, v in section_summary(con, g).items() if k != "rows"} for g in TARGETS}
-    out["total"] = {"label": "Total", "target": sum(TARGETS.values()),
-                    **{k: sum(out[g][k] for g in TARGETS) for k in ("companies", "jobs", "to_verify", "shortfall")}}
+    main_target = sum(TARGETS[g] for g in MAIN)
+    out["total"] = {"label": "Total", "target": main_target,
+                    "companies": sum(out[g]["companies"] for g in TARGETS),
+                    "jobs": sum(out[g]["jobs"] for g in TARGETS),
+                    "to_verify": sum(out[g]["to_verify"] for g in TARGETS),
+                    "shortfall": max(0, main_target - sum(out[g]["companies"] for g in TARGETS))}
     return out

@@ -70,12 +70,12 @@ ids = [mk(f"Foreign{i}", "foreign_mnc", i % 3) for i in range(35)]
 allocate.allocate(con)
 assert shown("foreign_mnc") == [], "nothing is displayed before Naukri verification"
 s = allocate.section_summary(con, "foreign_mnc")
-assert s["to_verify"] == 35 and s["shortfall"] == 30
-ok("1. unverified jobs are never displayed (35 waiting, shortfall 30 reported)")
+assert s["to_verify"] == 35 and s["shortfall"] == 20
+ok("1. unverified jobs are never displayed (35 waiting, shortfall 20 reported)")
 green(*ids)
 s = allocate.section_summary(con, "foreign_mnc")
 assert s["companies"] == 35 and s["shortfall"] == 0 and s["window_days"] == 3
-ok("2. ✓✓ jobs displayed; 35 companies within 3 days -> target 30 met, no widening")
+ok("2. ✓✓ jobs displayed; 35 companies within 3 days -> target 20 met, no widening")
 
 reset()
 a = mk("ForA", "foreign_mnc", 1); b = mk("ForB", "foreign_mnc", 1); c_ = mk("ForC", "foreign_mnc", 1); d = mk("ForD", "foreign_mnc", 1)
@@ -92,8 +92,9 @@ j15 = [mk(f"F15_{i}", "foreign_mnc", 12) for i in range(5)]
 j20 = mk("F20", "foreign_mnc", 20)
 allocate.allocate(con); green(*j3, *j7, *j15, j20)
 s = allocate.section_summary(con, "foreign_mnc")
-assert s["window_days"] == 15 and s["companies"] == 15 and s["shortfall"] == 15 and j20 not in shown("foreign_mnc")
-ok("4. short of 30 -> widened 3 -> 7 -> 15 days, never beyond; shortfall 15 reported (not padded)")
+assert s["window_days"] == 7 and s["companies"] == 10 and s["shortfall"] == 10, s
+assert not set(j15) & set(shown("foreign_mnc")) and j20 not in shown("foreign_mnc")
+ok("4. short of 20 -> widened 3 -> 7 days, never beyond (12- and 20-day jobs not used); shortfall 10 reported")
 
 reset()
 ind = [mk(f"Ind{i}", "indian_mnc", 1) for i in range(22)] + [mk("IndOld", "indian_mnc", 6)]
@@ -111,9 +112,14 @@ ok("6. targets count DIFFERENT companies (2 jobs at one company = 1)")
 reset()
 st = mk("TinyStartup", "startup", 1); est = mk("BigCorp", "established", 1); unk = mk("Mystery Pvt Ltd", None, 1)
 allocate.allocate(con)
-assert not con.execute("SELECT COUNT(*) FROM jobs WHERE target_group IS NOT NULL").fetchone()[0]
+assert not (set(group("foreign_mnc")) | set(group("indian_mnc"))) & {st, est, unk}
+assert {st, est, unk} <= set(group("other")), "non-MNC companies go to the fallback section C"
 assert companies.category_of(con, "Mystery Pvt Ltd") == "unknown"
-ok("7. startups, other corporates and unknown companies are not in the two sections (never guessed)")
+green(st, est, unk)
+assert shown("other") == [], "C needs ✓ Early Applicant or ✓ Location as well"
+con.execute("UPDATE jobs SET nk_early=1 WHERE id=?", (st,)); con.execute("UPDATE jobs SET nk_location=1 WHERE id=?", (est,))
+assert set(shown("other")) == {st, est} and allocate.section_summary(con, "other")["target"] == 40
+ok("7. startups / corporates / unknown never in the MNC sections; in C only with ✓✓ + ✓ Early Applicant or ✓ Location")
 
 reset()
 E = {e: mk(f"Exp{i}", "foreign_mnc", 1, exp=e) for i, e in enumerate(
@@ -240,7 +246,7 @@ with c.session_transaction() as s_:
 html = c.get("/").data.decode()
 gc = allocate.group_counts(con)
 assert "Section A · Foreign MNC" in html and "Section B · Indian MNC" in html
-assert f"{gc['foreign_mnc']['companies']} <small" in html and "/ 30 companies" in html and "/ 20 companies" in html
+assert f"{gc['foreign_mnc']['companies']} <small" in html and "/ 20 companies" in html and "Other companies" in html
 fa = con.execute("SELECT * FROM jobs WHERE id=?", (q[0],)).fetchone()
 nm = con.execute("SELECT * FROM jobs WHERE id=?", (q[2],)).fetchone()
 assert fa["title"] in html and nm["title"] not in html, "only ✓✓ jobs are displayed"
@@ -258,21 +264,21 @@ ok("19. dashboard shows Section A/B with company counts; only ✓✓ jobs listed
 # expired job: Naukri redirects to '...-jobs?expJD=true'; Next must move on, never reopen it
 reset()
 e1, e2 = mk("ForExp1", "foreign_mnc", 1), mk("ForExp2", "foreign_mnc", 1)
-other = mk("Mystery Labs", None, 1)           # unknown company type -> not a section candidate
+other = mk("Mystery Labs", None, 1)           # unknown company type -> fallback section C, checked LAST
 allocate.allocate(con); con.commit()
 with web.app.test_request_context():
     from flask import g
     g.con = db.connect()
     first, n0 = web.next_to_check()
     g.con.commit()
-assert first["id"] == e1 and n0 == 2, (first["id"], n0)
-ok("queue holds only Foreign/Indian MNC candidates (unknown-company job not sent for checking)")
+assert first["id"] == e1 and n0 == 3, (first["id"], n0)
+ok("queue: Foreign MNC first, then Indian MNC, unknown-company jobs last (for the fallback section)")
 r = api.post("/api/expired", headers=H, json={"job_url": "", "page_url": "https://www.naukri.com/ai-jobs?expJD=true"}).get_json()
 assert con.execute("SELECT status FROM jobs WHERE id=?", (e1,)).fetchone()[0] == "Expired", r
-assert r["next_url"] == con.execute("SELECT url FROM jobs WHERE id=?", (e2,)).fetchone()[0] and r["remaining"] == 1, r
+assert r["next_url"] == con.execute("SELECT url FROM jobs WHERE id=?", (e2,)).fetchone()[0] and r["remaining"] == 2, r
 ok("expired job (redirect, no URL) marked Expired; Next job moves to the next one")
 r = api.post("/api/expired", headers=H, json={"job_url": con.execute("SELECT url FROM jobs WHERE id=?", (e2,)).fetchone()[0]}).get_json()
-assert con.execute("SELECT status FROM jobs WHERE id=?", (e2,)).fetchone()[0] == "Expired" and r["next_url"] is None, r
+assert con.execute("SELECT status FROM jobs WHERE id=?", (e2,)).fetchone()[0] == "Expired" and r["next_url"] == con.execute("SELECT url FROM jobs WHERE id=?", (other,)).fetchone()[0], r
 ok("expired job identified from the Next link the extension remembered")
 
 # Naukri 'Applied jobs' page
@@ -287,10 +293,11 @@ assert r["recorded"] == 2 and st[p1] == "Applied" and st[p2] == "Applied" and st
 ok("Naukri 'Applied jobs' page: listed jobs recorded Applied (by link and by title + company); others untouched")
 
 # role list: off-role titles never checked or shown
-for t_ in ("AI / ML Engineer", "Data Scientist II, Community Growth", "Generative AI Engineer",
-           "Python Developer", "NLP Engineer", "Computer Vision Engineer", "Data Analyst", "Agentic AI Engineer"):
+for t_ in ("AI / ML Engineer", "Data Scientist II, Community Growth", "Generative AI Engineer", "AI Engineer",
+           "Machine Learning Engineer", "Agentic AI Engineer", "Gen AI Developer", "Senior Analyst-Data Science"):
     assert allocate.role_ok(t_), t_
-for t_ in ("Pricing Audit Specialist", "Associate Data Engineer", "Summer 2027 Intern- Technical Support", "Scientist Materials", "Test Lead",
+for t_ in ("Pricing Audit Specialist", "Associate Data Engineer", "Python Developer", "Data Analyst",
+           "NLP Engineer", "Backend Developer (Java / Python)", "Senior Researcher - Physical AI", "Summer 2027 Intern- Technical Support", "Scientist Materials", "Test Lead",
            "AI Intern", "Mail Room Executive"):
     assert not allocate.role_ok(t_), t_
 reset()

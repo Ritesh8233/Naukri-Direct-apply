@@ -225,8 +225,10 @@ ok("10 dashboard: one job per company (the freshest, 1 day old), 2 older Globex 
 for t in ("Data Engineer", "Associate Data Engineer", "Senior Big Data Engineer", "ODI Data Engineer",
           "Data Engineer (Microsoft Fabric)"):
     assert not allocate.role_ok(t), t
-for t in ("AI Engineer", "Data Scientist", "Data Analyst", "Senior Engineer, Big Data Cloud Engineer", "ML Engineer"):
+for t in ("AI Engineer", "Data Scientist", "ML Engineer", "Agentic AI Engineer", "Generative AI Engineer"):
     assert allocate.role_ok(t), t
-ok("11 Data Engineer titles skipped; AI / Data Scientist / Data Analyst roles still shown")
+for t in ("Data Analyst", "Python Developer", "Sr Consultant - AI AND DATA"):
+    assert not allocate.role_ok(t), t
+ok("11 only your roles (Data Scientist, AI / Agentic / Gen AI / ML Engineer); Data Engineer, Analyst, Python Dev skipped")
 
 print(f"AGENT TESTS OK ({len(PASSED)} checks)")

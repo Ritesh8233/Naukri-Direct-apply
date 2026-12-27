@@ -211,33 +211,44 @@ def dashboard():
                                                      "j.status IN ('Discovered','Shortlisted','Saved')").fetchone()[0])
 
 
-SEARCH_KEYWORDS = ["AI ML Engineer", "Generative AI Engineer", "LLM Engineer", "Agentic AI Engineer",
-                   "Machine Learning Engineer", "Data Scientist", "Python Developer",
-                   "Computer Vision Engineer", "NLP Engineer", "Data Analyst", "Applied AI Engineer"]
+# Your Naukri preferred roles (27 Dec 2026): Data Scientist first, then AI Engineer and its kinds.
+SEARCH_KEYWORDS = ["Data Scientist", "AI Engineer", "Agentic AI Engineer", "Generative AI Engineer",
+                   "Machine Learning Engineer"]
 # Naukri "Company type" codes, confirmed on 26-12-2026 by opening each link and reading which filter
 # Naukri ticked: 213 = Foreign MNC, 211 = Corporate, 62 = Startup, 63 = Others. Indian MNC: code not
 # confirmed yet -> that link has no code; tick "Indian MNC" on the page (the extension records it).
 NAUKRI_COMPANY_TYPE = {"Foreign MNC": "213", "Corporate": "211"}
+# Order you asked for: Foreign MNC (3 then 7 days) -> Indian MNC (3 then 7) -> no Company type filter.
 SEARCH_PLAN = [
-    ("foreign_mnc", "Foreign MNC", [3, 7, 15]),
-    ("indian_mnc", "Indian MNC", [3, 7, 15]),
+    ("foreign_mnc", "Foreign MNC", [3, 7]),
+    ("indian_mnc", "Indian MNC", [3, 7]),
+    ("other", None, [3, 7]),
 ]
 
 
+def type_codes():
+    """Known Naukri Company-type codes, plus any the extension learnt from a page where you ticked one type."""
+    codes = dict(NAUKRI_COMPANY_TYPE)
+    for r in g.con.execute("SELECT key, value FROM settings WHERE key LIKE 'naukri:type_code:%'"):
+        codes[r["key"].split(":", 2)[2]] = json.loads(r["value"])
+    return codes
+
+
 def naukri_searches():
-    kws = db.get_setting(g.con, "search_keywords") or SEARCH_KEYWORDS
+    kws = db.get_setting(g.con, "search_keywords:v2") or SEARCH_KEYWORDS
+    codes = type_codes()
     plan = []
     for group, naukri_type, ages in SEARCH_PLAN:
         links = []
         for kw in kws:
             slug = re.sub(r"[^a-z0-9]+", "-", kw.lower()).strip("-")
             base = f"https://www.naukri.com/{slug}-jobs?k={quote(kw)}&experience=3"
-            if naukri_type in NAUKRI_COMPANY_TYPE:
-                base += "&qbusinessSize=" + NAUKRI_COMPANY_TYPE[naukri_type]
+            if naukri_type in codes:
+                base += "&qbusinessSize=" + codes[naukri_type]
             links.append({"kw": kw, "ages": [(a, base + f"&jobAge={a}") for a in ages]})
         plan.append({"group": group, "label": allocate.GROUP_LABEL[group], "naukri_type": naukri_type,
-                     "in_link": naukri_type in NAUKRI_COMPANY_TYPE,
-                     "target": allocate.TARGETS[group], "links": links})
+                     "in_link": naukri_type in codes,
+                     "target": allocate.section_summary(g.con, group)["target"], "links": links})
     return plan
 
 
@@ -634,7 +645,7 @@ CHECK_QUEUE = ("status IN ('Discovered','Shortlisted','Saved') AND url LIKE 'htt
                "AND target_group IS NOT NULL "  # only Foreign / Indian MNC candidates (company type known)
                "AND COALESCE(company_norm,'') NOT IN (SELECT company_norm FROM jobs WHERE target_group IS NOT NULL "
                "AND company_norm IS NOT NULL AND " + GREEN + ")")  # company already has a ✓✓ job: one per company
-CHECK_ORDER = ("CASE target_group WHEN 'foreign_mnc' THEN 0 ELSE 1 END, group_rank, CASE bucket WHEN '3d' THEN 0 ELSE 1 END, "
+CHECK_ORDER = ("CASE target_group WHEN 'foreign_mnc' THEN 0 WHEN 'indian_mnc' THEN 1 ELSE 2 END, group_rank, CASE bucket WHEN '3d' THEN 0 ELSE 1 END, "
                "CASE verify_state WHEN 'unreadable' THEN 1 ELSE 0 END, posted_date DESC, id")
 
 
@@ -815,6 +826,9 @@ def api_capture_list():
     types = [t for t in (d.get("company_types") or []) if isinstance(t, str)][:6]
     cats = {companies.naukri_type_to_cat(t) for t in types} - {None}
     page_cat = cats.pop() if len(cats) == 1 else None     # two ticked filters -> cannot tell which card is which
+    mcode = re.search(r"[?&]qbusinessSize=(\d+)(?:&|$)", page)
+    if page_cat and len(types) == 1 and mcode:  # learn Naukri's code for this Company type (e.g. Indian MNC)
+        db.set_setting(g.con, "naukri:type_code:" + types[0].strip(), mcode.group(1))
     stats = {"new": 0, "known": 0, "already_applied": 0, "exp_mismatch": 0, "below_3_years": 0, "too_old": 0,
              "company_type_filter": types, "classified_as": companies.CATEGORIES.get(page_cat) if page_cat else None,
              "freshness_filter_days": freshness}

@@ -21,14 +21,14 @@
     <form method="post" action="/allocate" style="margin-left:auto"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="btn">Recalculate</button></form>
   </div>
   <div class="cards" style="margin-top:10px">
-    {% for k in ("foreign_mnc","indian_mnc") %}{% set x = groups[k] %}
+    {% for k in ("foreign_mnc","indian_mnc","other") %}{% set x = groups[k] %}{% if k != 'other' or x.target %}
     <a class="card" href="/#{{ k }}" style="text-decoration:none;color:inherit">
       <b>{{ x.companies }} <small class="muted">/ {{ x.target }} companies</small></b>
       <span><b>{{ x.label }}</b> · {{ x.jobs }} ✓✓ job{{ 's' if x.jobs!=1 }} (posted ≤ {{ x.window_days }} days)<br>
       {{ x.to_verify }} waiting for the Naukri check{% if x.shortfall %} · <b style="color:#b45309">short by {{ x.shortfall }}</b>{% endif %}</span>
-    </a>{% endfor %}
+    </a>{% endif %}{% endfor %}
   </div>
-  <p class="small muted" style="margin:8px 0 0">One job per company: the freshest (equal age: higher AI match). Freshness: last 3 days first; widened to 7, then 15 days only while a section is under its target. Experience asked must allow ~3 years and be under 5 years; senior / lead / architect / manager / principal titles only when their experience fits. Never padded – a shortfall is reported.</p>
+  <p class="small muted" style="margin:8px 0 0">Roles: Data Scientist, AI Engineer, Agentic AI / Gen AI Engineer, Machine Learning Engineer only. Naukri filters: Experience 3 yrs; Freshness 3 days, 7 days only while a section is short. Foreign MNC 20 + Indian MNC 20 companies; if they are short, “Other companies” fills the gap (also needs ✓ Early Applicant or ✓ Location). One job per company (the freshest). Never padded – a shortfall is reported.</p>
   {% if unknown_cos %}<p class="small" style="margin:6px 0 0"><span class="dot u">{{ unknown_cos }} compan{{ 'y' if unknown_cos==1 else 'ies' }} without a type</span> — not considered until classified. <a href="/companies?show=unknown">Classify →</a></p>{% endif %}
 </div>
 <div class="panel">
@@ -50,15 +50,15 @@
 </div>
 {% endif %}
 <div class="tabs">
-  <a href="/?view=sections" class="{{ 'on' if view=='sections' }}">Foreign &amp; Indian MNC ✓✓<i>{{ groups.total.jobs }}</i></a>
+  <a href="/?view=sections" class="{{ 'on' if view=='sections' }}">Foreign / Indian MNC / Other ✓✓<i>{{ groups.total.jobs }}</i></a>
   {% for k,v in VIEWS.items() %}<a href="/?view={{k}}" class="{{ 'on' if view==k }}">{{ v[0] }}<i>{{ counts[k] }}</i></a>{% endfor %}
 </div>
 
 {% if view == 'sections' %}
 <form method="post" action="/bulk" id="bulk">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
-{% for s in sections %}
-<h3 id="{{ 'foreign_mnc' if loop.first else 'indian_mnc' }}" style="margin:18px 0 6px">Section {{ 'A' if loop.first else 'B' }} · {{ s.label }} — {{ s.companies }} / {{ s.target }} companies (1 freshest job each){% if s.same_company_hidden %} <small class="muted">· {{ s.same_company_hidden }} more from the same companies hidden</small>{% endif %}{% if s.shortfall %} <small style="color:#b45309">(short by {{ s.shortfall }}; {{ s.to_verify }} still to check on Naukri)</small>{% endif %}</h3>
+{% for s in sections %}{% if s.group != 'other' or s.target %}
+<h3 id="{{ s.group }}" style="margin:18px 0 6px">Section {{ 'ABC'[loop.index0] }} · {{ s.label }} — {{ s.companies }} / {{ s.target }} companies (1 freshest job each){% if s.same_company_hidden %} <small class="muted">· {{ s.same_company_hidden }} more from the same companies hidden</small>{% endif %}{% if s.shortfall %} <small style="color:#b45309">(short by {{ s.shortfall }}; {{ s.to_verify }} still to check on Naukri)</small>{% endif %}</h3>
 <div class="scroll"><table>
 <thead><tr><th></th><th>Company</th><th>Type</th><th>Job title</th><th>Location</th><th>Experience</th><th>Keyskills</th><th>Work exp.</th><th>Posted</th><th>Match</th><th>Salary</th><th>Work mode</th><th>JD</th><th>Apply link</th><th>Status</th></tr></thead>
 <tbody>
@@ -66,7 +66,7 @@
 <tr>
   <td><input type="checkbox" class="sel" name="ids" value="{{ r.id }}" onchange="count()"></td>
   <td><b>{{ r.company }}</b></td>
-  <td class="small"><span class="dot g">{{ s.label }}</span></td>
+  <td class="small"><span class="dot g">{{ s.label if s.group != 'other' else 'Other' }}</span></td>
   <td>{{ r.title }}</td>
   <td class="small">{{ loc or '—' }}</td>
   <td class="small">{{ r.experience_text or '—' }}</td>
@@ -84,7 +84,7 @@
 <tr><td colspan="15" class="muted" style="padding:18px;text-align:center">No job here has Naukri ✓ Keyskills and ✓ Work Experience yet{% if s.to_verify %} — {{ s.to_verify }} waiting for the Naukri check (Step 2){% endif %}.</td></tr>
 {% endfor %}
 </tbody></table></div>
-{% endfor %}
+{% endif %}{% endfor %}
 <div class="sticky-actions">
   <b id="nsel">0 selected</b>
   <button class="btn" name="action" value="save">Save</button>
@@ -103,7 +103,7 @@
   <input type="text" name="loc" value="{{ f.loc }}" placeholder="Location" style="max-width:120px">
   <select name="cat" style="max-width:190px"><option value="">Company category: any</option>{% for k, v in CATS.items() %}<option value="{{k}}" {{ 'selected' if f.cat==k }}>{{ v }}</option>{% endfor %}</select>
   <select name="exp" style="max-width:140px"><option value="">Experience: any</option><option value="3plus" {{ 'selected' if f.exp=='3plus' }}>3+ years</option></select>
-  <select name="fresh" style="max-width:140px"><option value="">Freshness: any</option>{% for d in ('3','7','15') %}<option value="{{d}}" {{ 'selected' if f.fresh==d }}>Last {{d}} days</option>{% endfor %}</select>
+  <select name="fresh" style="max-width:140px"><option value="">Freshness: any</option>{% for d in ('3','7') %}<option value="{{d}}" {{ 'selected' if f.fresh==d }}>Last {{d}} days</option>{% endfor %}</select>
   <select name="status" style="max-width:150px"><option value="">Status: any</option>{% for s in STATUSES %}<option {{ 'selected' if f.status==s }}>{{ s }}</option>{% endfor %}</select>
   <button class="btn">Filter</button> <a class="small" href="/?view={{ view }}">clear</a>
 </form>
