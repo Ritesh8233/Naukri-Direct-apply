@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Career Manager – Naukri job checker",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "On Naukri pages YOU open: saves job cards from search pages, reads each job page (Applied status, JD, Naukri Job match score ticks) into your own Career Manager dashboard, and offers the next job to check.",
   "permissions": ["storage"],
   "host_permissions": ["http://localhost:9401/*", "http://127.0.0.1:9401/*"],

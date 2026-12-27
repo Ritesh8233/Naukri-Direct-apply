@@ -26,6 +26,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   return true; // async reply
 });
 
+// Auto-check: close the job tab the checker opened, once its ticks are saved (only that tab, by its id).
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg && msg.type === "close_me" && sender.tab && sender.tab.id != null) chrome.tabs.remove(sender.tab.id);
+  return false;
+});
+
 chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 
 // Self-update: when the files in C:\Ritesh8233\Naukri-Direct-apply\extension change (new version in

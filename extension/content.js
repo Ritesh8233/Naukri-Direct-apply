@@ -129,6 +129,7 @@
     let pending = "";
     try { pending = sessionStorage.getItem("cmPending") || ""; sessionStorage.removeItem("cmPending"); } catch (e) { /* ignore */ }
     chrome.runtime.sendMessage({ type: "expired", data: { job_url: pending, page_url: location.href } }, res => {
+      autoClose();
       if (!res || res.paused) return;
       if (res.error) { banner(`<b>Career Manager:</b> ${esc(res.error)}`, "warn"); return; }
       nextBar(`<b>Career Manager</b> <b style="color:#a86400">This job has expired on Naukri</b>` +
@@ -218,6 +219,15 @@
     return el ? el.outerHTML.slice(0, 6000) : "no Job match score heading found";
   }
 
+  // Auto-check (owner's request, 27 Dec): a job page opened by the dashboard's checker carries #cm-auto.
+  // After its ticks are saved, the tab closes itself so tabs do not pile up. Pages you open yourself never close.
+  try { if (/cm-auto/.test(location.hash)) sessionStorage.setItem("cmAuto", "1"); } catch (e) { /* ignore */ }
+  function autoClose() {
+    let on = false;
+    try { on = sessionStorage.getItem("cmAuto") === "1"; } catch (e) { /* ignore */ }
+    if (on) setTimeout(() => chrome.runtime.sendMessage({ type: "close_me" }), 4000);
+  }
+
   function capture(tries) {
     const box = findScoreBox();
     const h1 = document.querySelector("h1");
@@ -235,7 +245,7 @@
         applied: h1 ? appliedOnPage(h1) : false,
         diag: box ? "" : diagHtml()
       }
-    }, show);
+    }, res => { show(res); autoClose(); });
   }
 
   // ---------- search-results pages (e.g. Freshness: Last 3 days) ----------
