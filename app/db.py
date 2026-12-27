@@ -155,6 +155,9 @@ def connect():
                      ("group_rank", "INTEGER")):
         if col.split()[0] not in have:  # Naukri's own job-match ticks: 1 = ✓, 0 = ✗, NULL = not captured
             con.execute(f"ALTER TABLE jobs ADD COLUMN {col} {typ}")
+    have_a = {r[1] for r in con.execute("PRAGMA table_info(applications)")}
+    if "auto_apply" not in have_a:  # 1 = you asked the extension to apply automatically on Naukri (additive)
+        con.execute("ALTER TABLE applications ADD COLUMN auto_apply INTEGER DEFAULT 0")
     con.executescript(COMPANY_SCHEMA)
     con.executescript(AGENT_SCHEMA)
     return con

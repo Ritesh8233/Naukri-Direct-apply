@@ -1,5 +1,5 @@
-"""Dashboard. Nothing here submits an application anywhere: you apply yourself on Naukri / the
-company site, then record the confirmation here. Approval is enforced before 'Apply' is offered."""
+"""Dashboard. Nothing is submitted without your approval: you apply yourself on Naukri / the
+company site, or (Naukri Direct Apply only) the extension applies for the jobs you approved for auto-apply."""
 import datetime as dt
 import difflib
 import hashlib
@@ -15,7 +15,8 @@ from urllib.parse import quote
 from flask import (Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for)
 from werkzeug.security import check_password_hash
 
-from . import allocate, companies, config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf, screening, workflow
+from . import (allocate, autoapply, companies, config, db, jobs as jobsmod, matcher, profile as prof, resume_pdf,
+               screening, workflow)
 
 app = Flask(__name__)
 _sec = config.secrets()
@@ -67,7 +68,8 @@ def _open():
     g.con = db.connect()
     _bootstrap(g.con)
     if request.endpoint in ("login", "static", "capture", "health", "api_capture", "api_capture_list",
-                            "api_expired", "api_applied_list"):  # these check the capture key themselves
+                            "api_expired", "api_applied_list", "api_apply_start", "api_apply_answer",
+                            "api_apply_result"):  # these check the capture key themselves
         return
     if not session.get("ok"):
         return redirect(url_for("login", next=request.path))
@@ -506,23 +508,208 @@ def approve_commit():
     if request.form.get("confirm") != "yes":
         flash("Tick the confirmation box to approve.")
         return redirect(url_for("approve_review", ids=",".join(map(str, ids))))
-    ok = 0
+    ok = auto = 0
+    want_auto = request.form.get("auto") == "1"
     prim = current_primary()
     for jid in ids:
         r = job_or_404(jid)
         if approval_blockers(r):
             continue
+        is_auto = 1 if want_auto and r["app_method"] == "direct" and "naukri.com/job-listings-" in (r["url"] or "") else 0
+        auto += is_auto
         res = g.con.execute("SELECT * FROM gen_resumes WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
         answers = [dict(x) for x in g.con.execute("SELECT question,answer FROM screening WHERE job_id=? ORDER BY ord", (jid,))]
         resume_ref = (os.path.basename(res["file_a"]) if r["app_method"] == "company" and res
                       else f"Naukri profile resume: {prim['filename']} (v{prim['version']})" if prim else "")
-        g.con.execute("INSERT INTO applications(job_id,method,resume_ref,answers_json,approved_at,status) "
-                      "VALUES(?,?,?,?,?,?)", (jid, r["app_method"], resume_ref,
-                                              json.dumps(answers, ensure_ascii=False), db.now(), "Approved"))
-        db.set_status(g.con, jid, "Approved", {"resume": resume_ref, "answers": len(answers)})
+        g.con.execute("INSERT INTO applications(job_id,method,resume_ref,answers_json,approved_at,status,auto_apply) "
+                      "VALUES(?,?,?,?,?,?,?)", (jid, r["app_method"], resume_ref,
+                                                json.dumps(answers, ensure_ascii=False), db.now(), "Approved", is_auto))
+        db.set_status(g.con, jid, "Approved", {"resume": resume_ref, "answers": len(answers), "auto_apply": is_auto})
         ok += 1
     flash(f"Approved {ok} of {len(ids)} selected job(s). Blocked jobs were not approved.")
+    if auto:
+        flash(f"{auto} Naukri Direct Apply job(s) queued to apply automatically. Click “Start applying” below.")
+        return redirect(url_for("autoapply_page"))
     return redirect(url_for("dashboard", view="approved"))
+
+
+# ---------- auto-apply (owner's request, 27 Dec 2026): see app/autoapply.py for the rules ----------
+@app.route("/autoapply")
+def autoapply_page():
+    q = autoapply.queue(g.con)
+    recent = g.con.execute(
+        "SELECT j.id, j.title, j.company, j.status, a.status AS a_status, a.confirmation, a.failure_reason, "
+        "a.submitted_at, a.approved_at FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.auto_apply=1 "
+        "AND j.status NOT IN ('Approved','Submitting') ORDER BY a.id DESC LIMIT 60").fetchall()
+    return render_template("autoapply.html", queue=q, recent=recent)
+
+
+@app.route("/autoapply/go")
+def autoapply_go():
+    q = autoapply.queue(g.con)
+    if not q:
+        flash("Nothing waiting to be applied automatically.")
+        return redirect(url_for("autoapply_page"))
+    return redirect(q[0]["url"] + "#cm-apply")
+
+
+@app.route("/autoapply/retry/<int:jid>", methods=["POST"])
+def autoapply_retry(jid):
+    r = job_or_404(jid)
+    a = g.con.execute("SELECT * FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)).fetchone()
+    if r["status"] == "Failed" and a and a["auto_apply"]:
+        db.set_status(g.con, jid, "Approved", "auto-apply retry requested by you")
+        g.con.execute("UPDATE applications SET status='Approved', failure_reason=NULL WHERE id=?", (a["id"],))
+        flash("Back in the auto-apply queue.")
+    return redirect(url_for("autoapply_page"))
+
+
+def _key_ok():
+    key = config.secrets().get("CAPTURE_KEY")
+    return bool(key) and request.headers.get("X-Capture-Key") == key
+
+
+def _auto_job(d):
+    """(job, application) for an auto-apply request, or (None, reason)."""
+    r = _open_job_by_url(str(d.get("url", ""))[:600])
+    if not r:
+        return None, "This job is not in your dashboard."
+    a = g.con.execute("SELECT * FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1", (r["id"],)).fetchone()
+    if r["status"] in workflow.APPLIED_LIKE or r["status"] == "Applied":
+        return None, "Already applied – never applied twice."
+    if not a or not a["auto_apply"]:
+        return None, "You did not approve this job for automatic applying."
+    return (r, a), None
+
+
+def _next_auto():
+    q = autoapply.queue(g.con)
+    q = [x for x in q if x["status"] == "Approved"]
+    return (q[0]["url"] + "#cm-apply" if q else None), len(q)
+
+
+@app.route("/api/apply/start", methods=["POST"])
+def api_apply_start():
+    if not _key_ok():
+        return {"error": "Wrong or missing capture key."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    got, why = _auto_job(d)
+
+    def refuse(reason, r=None, a=None):
+        if r is not None and r["status"] in ("Approved", "Submitting"):  # take it out of the queue (Retry brings it back)
+            db.set_status(g.con, r["id"], "Failed", "auto-apply refused: " + reason)
+            g.con.execute("UPDATE applications SET status='Failed', failure_reason=? WHERE id=?",
+                          ("auto-apply refused: " + reason, a["id"]))
+        db.log(g.con, "autoapply:refused", r["id"] if r is not None else None, reason)
+        g.con.commit()
+        nxt, left = _next_auto()
+        return {"ok": False, "reason": reason, "next_url": nxt, "remaining": left}
+
+    if not got:
+        return refuse(why)
+    r, a = got
+    if r["status"] not in ("Approved", "Submitting"):
+        return refuse(f"Job is {r['status']}, not approved for applying.")
+    if r["app_method"] != "direct":
+        return refuse("Not a Naukri Direct Apply job.", r, a)
+    b = [x for x in approval_blockers(r) if not x.startswith("Job is ")]
+    if b:
+        return refuse(" ".join(b), r, a)
+    if r["status"] != "Submitting":
+        db.set_status(g.con, r["id"], "Submitting", "auto-apply: extension clicks Naukri's Apply in your Chrome")
+    g.con.execute("UPDATE applications SET status='Submitting' WHERE id=?", (a["id"],))
+    return {"ok": True, "job_id": r["id"], "title": r["title"], "company": r["company"]}
+
+
+@app.route("/api/apply/answer", methods=["POST"])
+def api_apply_answer():
+    if not _key_ok():
+        return {"error": "Wrong or missing capture key."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    got, why = _auto_job(d)
+    if not got:
+        return {"stop": True, "reason": why}
+    r, _a = got
+    if r["status"] != "Submitting":
+        return {"stop": True, "reason": "Job is not being applied to right now."}
+    question = re.sub(r"\s+", " ", str(d.get("question", ""))).strip()[:600]
+    options = [re.sub(r"\s+", " ", str(o)).strip()[:200] for o in (d.get("options") or [])][:40]
+    ans, note = autoapply.answer_for(g.con, prof.load(), r["id"], question)
+    idx = None
+    if ans is not None and options:
+        idx = autoapply.match_option(ans, options)
+        if idx is None:
+            note = f"Your approved answer “{ans}” fits none of Naukri's choices ({' / '.join(options)})."
+            ans = None
+    have = {autoapply.qnorm(x["question"]): x for x in
+            g.con.execute("SELECT * FROM screening WHERE job_id=?", (r["id"],)).fetchall()}
+    if autoapply.qnorm(question) not in have:
+        o = g.con.execute("SELECT COALESCE(MAX(ord),0)+1 FROM screening WHERE job_id=?", (r["id"],)).fetchone()[0]
+        g.con.execute("INSERT INTO screening(job_id,ord,question,answer,state,note) VALUES(?,?,?,?,?,?)",
+                      (r["id"], o, question, (options[idx] if idx is not None else ans) if ans is not None else screening.NEEDS,
+                       "auto" if ans is not None else "needs_input",
+                       ("Asked by Naukri during auto-apply. " + (note or "")
+                        + (f" Naukri's choices: {' / '.join(options)}" if options and ans is None else ""))[:900]))
+    db.log(g.con, "autoapply:question", r["id"], {"q": question, "options": options, "answered": ans is not None})
+    if ans is None:
+        return {"stop": True, "reason": note or "No approved answer."}
+    return {"answer": autoapply.text_to_type(ans), "option": idx}
+
+
+@app.route("/api/apply/result", methods=["POST"])
+def api_apply_result():
+    if not _key_ok():
+        return {"error": "Wrong or missing capture key."}, 403
+    d = request.get_json(force=True, silent=True) or {}
+    outcome = str(d.get("outcome", ""))
+    detail = re.sub(r"\s+", " ", str(d.get("detail", ""))).strip()[:500]
+    r = _open_job_by_url(str(d.get("url", ""))[:600])
+    a = g.con.execute("SELECT * FROM applications WHERE job_id=? ORDER BY id DESC LIMIT 1",
+                      (r["id"],)).fetchone() if r else None
+    msg = ""
+    if outcome == "applied" and r and (r["status"] != "Submitting" or len(detail) < 5):
+        outcome, detail = "stopped", "no confirmation from Naukri, so NOT recorded as applied"
+    if not r or not a or not a["auto_apply"]:
+        outcome, msg = "stopped", "Job not approved for automatic applying."
+    elif outcome == "already_applied":
+        if r["status"] != "Applied":
+            jobsmod.mark_applied_external(g.con, dict(r), "Naukri already showed Applied for this job "
+                                          + db.ist_now().strftime("%d-%m-%Y %H:%M IST"))
+            g.con.execute("UPDATE applications SET status='Closed', failure_reason='already applied on Naukri' "
+                          "WHERE id=?", (a["id"],))
+        msg = "Naukri already shows Applied: recorded, not applied again."
+    elif outcome == "applied":
+        conf = f"Naukri: {detail} (auto-apply, {db.ist_now().strftime('%d-%m-%Y %H:%M IST')})"
+        answers = [dict(x) for x in g.con.execute("SELECT question,answer FROM screening WHERE job_id=? ORDER BY ord",
+                                                  (r["id"],))]
+        g.con.execute("UPDATE applications SET status='Applied', submitted_at=?, confirmation=?, answers_json=? "
+                      "WHERE id=?", (db.now(), conf, json.dumps(answers, ensure_ascii=False), a["id"]))
+        db.set_status(g.con, r["id"], "Applied", conf)
+        msg = "Applied ✓ (Naukri confirmed)."
+    elif outcome == "needs_input" and r["status"] == "Submitting":
+        db.set_status(g.con, r["id"], "Pending Approval", "Naukri asked a question without an approved answer: " + detail)
+        g.con.execute("UPDATE applications SET status='Needs input', failure_reason=? WHERE id=?",
+                      ("Needs your answer: " + detail, a["id"]))
+        msg = "Stopped on a question you must answer – back in Pending Approval, not applied."
+    elif outcome == "company_site" and r["status"] == "Submitting":
+        g.con.execute("UPDATE jobs SET app_method='company' WHERE id=?", (r["id"],))
+        db.set_status(g.con, r["id"], "Pending Approval", "Naukri shows Apply on company site, not Direct Apply")
+        g.con.execute("UPDATE applications SET status='Closed', failure_reason='company site, not Direct Apply' "
+                      "WHERE id=?", (a["id"],))
+        msg = "This job applies on the company site – not applied; back in Pending Approval."
+    else:
+        outcome = "stopped"
+        if r["status"] == "Submitting":
+            db.set_status(g.con, r["id"], "Failed", "auto-apply stopped: " + (detail or "unknown"))
+            g.con.execute("UPDATE applications SET status='Failed', failure_reason=? WHERE id=?",
+                          ("auto-apply stopped: " + (detail or "unknown"), a["id"]))
+        msg = "Stopped: " + (detail or "unknown") + " – NOT applied. The run is paused."
+    db.log(g.con, "autoapply:" + outcome, r["id"] if r else None,
+           {"detail": detail, "diag": str(d.get("diag", ""))[:20000]})
+    allocate.allocate(g.con)
+    g.con.commit()
+    nxt, left = _next_auto() if outcome in autoapply.CONTINUE else (None, len(autoapply.queue(g.con)))
+    return {"outcome": outcome, "message": msg, "next_url": nxt, "remaining": left}
 
 
 @app.route("/job/<int:jid>/apply", methods=["POST"])

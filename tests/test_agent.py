@@ -258,4 +258,68 @@ jid2, _ = jobs.add_job(con, {"url": card["url"], "title": card["title"], "compan
 assert con.execute("SELECT company FROM jobs WHERE id=?", (jid2,)).fetchone()[0] == "LearnTube.ai (Backed by Google)"
 ok("12 right-hand suggestions saved (cut-off company names dropped); unknown experience is checked first, then must fit")
 
+# 13. auto-apply: only jobs you approved for it; answers only from approved facts / your own answers; a question
+#     without one stops the job; Applied only with Naukri's confirmation; never applied twice
+from app import autoapply  # noqa: E402
+assert autoapply.match_option("3.4", ["0-1 years", "1-3 years", "3-5 years", "5+ years"]) == 2
+assert autoapply.match_option("3", ["1-3 Years", "3-5 Years"]) == 1
+assert autoapply.match_option("Yes", ["Yes", "No"]) == 0
+assert autoapply.match_option("Pune, Maharashtra", ["Mumbai", "Pune", "Delhi"]) == 1
+assert autoapply.match_option(P["facts"]["notice_period"], ["Immediate", "15 days", "30 days"]) == 0
+assert autoapply.match_option("9,00,000", ["5-8 LPA", "8-12 LPA"]) is None  # different units: never guessed
+assert autoapply.text_to_type("9,00,000") == "900000"
+if not con.execute("SELECT 1 FROM primary_resume WHERE is_current=1 AND naukri_confirmed_at IS NOT NULL").fetchone():
+    con.execute("INSERT INTO primary_resume(filename,uploaded_at,text_hash,file_hash,stored_path,version,is_current,"
+                "content_status,naukri_confirmed_at) VALUES('r.pdf',?,'h','h','/x',1,1,'verified',?)", (db.now(), db.now()))
+H = {"X-Capture-Key": "ck"}
+U = "https://www.naukri.com/job-listings-ai-engineer-acme-auto-pune-271226900001"
+ja, _ = jobs.add_job(con, {"url": U, "title": "AI Engineer", "company": "Acme Auto", "source": "capture"})
+U2 = "https://www.naukri.com/job-listings-ml-engineer-beta-auto-pune-271226900002"
+jb, _ = jobs.add_job(con, {"url": U2, "title": "ML Engineer", "company": "Beta Auto", "source": "capture"})
+for j_ in (ja, jb):
+    con.execute("UPDATE jobs SET verify_state='verified', nk_keyskills=1, nk_experience=1, app_method='direct', "
+                "status='Approved' WHERE id=?", (j_,))
+con.execute("INSERT INTO applications(job_id,method,approved_at,status,auto_apply) VALUES(?,?,?,?,1)", (ja, "direct", db.now(), "Approved"))
+con.execute("INSERT INTO applications(job_id,method,approved_at,status,auto_apply) VALUES(?,?,?,?,0)", (jb, "direct", db.now(), "Approved"))
+st_ = lambda j_: con.execute("SELECT status FROM jobs WHERE id=?", (j_,)).fetchone()[0]  # noqa: E731
+assert [x["id"] for x in autoapply.queue(con)] == [ja]
+assert c.post("/api/apply/start", headers={"X-Capture-Key": "bad"}, json={"url": U}).status_code == 403
+r = c.post("/api/apply/start", headers=H, json={"url": U2}).get_json()
+assert r["ok"] is False and "did not approve" in r["reason"] and st_(jb) == "Approved", r
+r = c.post("/api/apply/start", headers=H, json={"url": U}).get_json()
+assert r["ok"] and st_(ja) == "Submitting", r
+r = c.post("/api/apply/answer", headers=H, json={"url": U, "question": "What is your expected CTC?", "options": []}).get_json()
+assert r["answer"] == "900000", r
+r = c.post("/api/apply/answer", headers=H, json={"url": U, "question": "Total experience?",
+                                                 "options": ["0-1 Years", "1-3 Years", "3-5 Years"]}).get_json()
+assert r["option"] == 2, r
+r = c.post("/api/apply/answer", headers=H, json={"url": U, "question": "Are you willing to relocate to Hyderabad?",
+                                                 "options": ["Yes", "No"]}).get_json()
+assert r["stop"], r
+assert con.execute("SELECT state FROM screening WHERE job_id=? AND question LIKE '%relocate%'", (ja,)).fetchone()[0] == "needs_input"
+r = c.post("/api/apply/result", headers=H, json={"url": U, "outcome": "needs_input", "detail": "relocate?"}).get_json()
+assert st_(ja) == "Pending Approval" and r["next_url"] is None, r
+# you answer it yourself, approve again -> the same question is answered with YOUR answer next time
+con.execute("UPDATE screening SET answer='Yes', state='edited' WHERE job_id=? AND question LIKE '%relocate%'", (ja,))
+con.execute("UPDATE jobs SET status='Approved' WHERE id=?", (ja,))
+con.execute("INSERT INTO applications(job_id,method,approved_at,status,auto_apply) VALUES(?,?,?,?,1)", (ja, "direct", db.now(), "Approved"))
+assert c.post("/api/apply/start", headers=H, json={"url": U}).get_json()["ok"]
+r = c.post("/api/apply/answer", headers=H, json={"url": U, "question": "Are you willing to relocate to Hyderabad?",
+                                                 "options": ["Yes", "No"]}).get_json()
+assert r["option"] == 0, r
+r = c.post("/api/apply/result", headers=H, json={"url": U, "outcome": "applied", "detail": ""}).get_json()
+assert r["outcome"] == "stopped" and st_(ja) == "Failed", r  # no confirmation text -> never recorded as applied
+assert c.post(f"/autoapply/retry/{ja}", data={"_csrf": "t"}).status_code == 302 and st_(ja) == "Approved"
+assert c.post("/api/apply/start", headers=H, json={"url": U}).get_json()["ok"]
+r = c.post("/api/apply/result", headers=H, json={"url": U, "outcome": "applied",
+                                                 "detail": "You have successfully applied to AI Engineer"}).get_json()
+assert r["outcome"] == "applied" and st_(ja) == "Applied", r
+assert "successfully applied" in con.execute("SELECT confirmation FROM applications WHERE job_id=? ORDER BY id DESC",
+                                             (ja,)).fetchone()[0]
+r = c.post("/api/apply/start", headers=H, json={"url": U}).get_json()
+assert r["ok"] is False and "never applied twice" in r["reason"] and st_(ja) == "Applied", r
+assert c.get("/autoapply").status_code == 200 and b"successfully applied" in c.get("/autoapply").data
+ok("13 auto-apply: approved jobs only, answers only from approved facts / your answers, stops on unknown "
+   "questions, Applied only with Naukri's confirmation, never twice")
+
 print(f"AGENT TESTS OK ({len(PASSED)} checks)")

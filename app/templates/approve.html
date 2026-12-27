@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block title %}Approve{% endblock %}
 {% block body %}
 <h2>Review before approval ({{ items|length }} selected)</h2>
-<p class="muted">Approving does not submit anything. It unlocks the Apply button, which opens the real Naukri / company page for you to submit.</p>
+<p class="muted">Approving unlocks applying. With “Apply automatically” ticked below, the approved Naukri Direct Apply jobs are applied to from your own Chrome; otherwise the Apply button opens the real Naukri / company page for you to submit.</p>
 <form method="post" action="/approve"><input type="hidden" name="_csrf" value="{{ csrf }}">
 {% for it in items %}{% set j = it.j %}
 <div class="panel">
@@ -24,6 +24,11 @@
 {% endfor %}
 <div class="panel">
   <label style="font-size:14px;color:var(--ink)"><input type="checkbox" name="confirm" value="yes"> I have checked every ticked job above: the resume and every answer are accurate.</label>
+  <label style="display:block;margin-top:8px;font-size:14px;color:var(--ink)"><input type="checkbox" name="auto" value="1" checked>
+    Apply automatically on Naukri to the ticked <b>Naukri Direct Apply</b> jobs.</label>
+  <div class="small muted" style="margin-left:22px">Your Chrome opens each job and clicks Naukri's own Apply button, one job at a time.
+    Naukri's questions are answered only from your approved facts or answers you gave yourself. Any other question stops that job and brings it back to you.
+    A job counts as Applied only when Naukri confirms it. Company-website jobs are never applied automatically.</div>
   <p><button class="btn ok">Approve ticked jobs</button> <a class="btn" href="/">Cancel</a></p>
 </div>
 </form>

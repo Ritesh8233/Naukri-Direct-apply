@@ -245,7 +245,196 @@
         applied: h1 ? appliedOnPage(h1) : false,
         diag: box ? "" : diagHtml()
       }
-    }, res => { show(res); saveSuggestions(); autoClose(); });
+    }, res => { show(res); saveSuggestions(); autoClose(); maybeAutoApply(); });
+  }
+
+  // ---------- auto-apply (owner's request, 27 Dec 2026) ----------
+  // Only on a job opened from the dashboard's "Start applying" (#cm-apply) AND only when the dashboard says
+  // you approved this job for automatic applying. Clicks Naukri's own Apply button, answers Naukri's questions
+  // with answers the dashboard approves (else stops), and reports Applied only when Naukri shows it.
+  try { if (/cm-apply/.test(location.hash)) sessionStorage.setItem("cmApply", location.href.split("#")[0]); } catch (e) { /* ignore */ }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const ask = (type, data) => new Promise(res => chrome.runtime.sendMessage({ type, data }, r => res(r || { error: "No answer from the dashboard" })));
+  const visible = e => !!(e && e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
+  const cls = e => (e.getAttribute && e.getAttribute("class")) || "";
+  let applying = false;
+
+  function maybeAutoApply() {
+    let want = "";
+    try { want = sessionStorage.getItem("cmApply") || ""; } catch (e) { /* ignore */ }
+    if (want && want === location.href.split("#")[0]) autoApply();
+  }
+
+  function blockedReason() {
+    if (document.querySelector("iframe[src*='recaptcha'], iframe[src*='captcha'], iframe[title*='captcha' i]")) return "Naukri shows a CAPTCHA";
+    const t = (document.body && document.body.innerText || "").slice(0, 20000);
+    if (/verify (that )?you are (a )?human|are you a robot/i.test(t)) return "Naukri asks to verify you are human";
+    if (/nlogin|\/login/i.test(location.pathname) || [...document.querySelectorAll("input[type=password]")].some(visible))
+      return "Naukri asks you to log in";
+    return "";
+  }
+
+  function headerScope(h1) {
+    let scope = h1;
+    for (let i = 0; i < 10 && scope && scope.parentElement; i++) {
+      scope = scope.parentElement;
+      if (/Posted:/i.test(scope.innerText || "")) break;
+    }
+    return scope || document.body;
+  }
+
+  function applyButton(h1) {
+    const byId = document.getElementById("apply-button");
+    if (byId && visible(byId) && /^\s*apply\s*$/i.test(byId.innerText || "")) return byId;
+    return [...headerScope(h1).querySelectorAll("button, a")].find(e => visible(e) && /^\s*apply\s*$/i.test(e.innerText || "")) || null;
+  }
+
+  const SUCCESS = /(you have )?successfully applied[^\n]{0,120}|application (has been )?(sent|submitted)( successfully)?[^\n]{0,80}/i;
+  function successText(h1, before) {
+    const m = (document.body.innerText || "").match(SUCCESS);
+    if (m && !before.includes(m[0])) return norm(m[0]);
+    if (h1 && appliedOnPage(h1)) return "Naukri shows Applied on the job page";
+    return "";
+  }
+
+  // Naukri's question panel ("chatbot" drawer). Found by class names containing "chatbot" and by what it holds.
+  function drawer() {
+    const c = [...document.querySelectorAll("[class*='chatbot' i]")].filter(visible);
+    const top = c.filter(x => !c.some(o => o !== x && o.contains(x)));
+    return top.sort((a, b) => b.querySelectorAll("*").length - a.querySelectorAll("*").length)[0] || null;
+  }
+
+  function pendingQuestion() {
+    const d = drawer();
+    if (!d) return null;
+    const bots = [...d.querySelectorAll("[class*='botMsg' i], [class*='botItem' i]")].filter(visible);
+    const users = [...d.querySelectorAll("[class*='userMsg' i], [class*='userItem' i]")].filter(visible);
+    let qEl = bots[bots.length - 1];
+    if (!qEl) qEl = [...d.querySelectorAll("*")].filter(e => visible(e) && !e.children.length && /\?\s*$/.test(norm(e.textContent))).pop();
+    if (!qEl) return null;
+    const lastUser = users[users.length - 1];
+    if (lastUser && (qEl.compareDocumentPosition(lastUser) & Node.DOCUMENT_POSITION_FOLLOWING)) return null; // already answered
+    const text = norm(qEl.innerText || qEl.textContent);
+    const inputs = [...d.querySelectorAll("input[type=radio], input[type=checkbox]")].filter(i => !i.disabled);
+    let options = inputs.map(i => {
+      const lab = (i.id && d.querySelector(`label[for="${CSS.escape(i.id)}"]`)) || i.closest("label") || i.parentElement;
+      return { el: lab || i, input: i, label: norm(lab ? lab.innerText || lab.textContent : i.value) };
+    }).filter(o => o.label);
+    let kind = options.length ? (inputs[0].type === "checkbox" ? "checkbox" : "radio") : "";
+    if (!options.length) {
+      options = [...d.querySelectorAll("[class*='chip' i]")].filter(e => visible(e) && ![...e.children].some(ch => /chip/i.test(cls(ch))))
+        .map(e => ({ el: e, label: norm(e.innerText) })).filter(o => o.label && o.label.length <= 80);
+      if (options.length) kind = "chip";
+    }
+    const box = [...d.querySelectorAll("[contenteditable='true'], textarea, input[type=text], input[type=number], input:not([type])")].find(visible);
+    if (!options.length && !box) return null;
+    return { text, options, kind: kind || "text", box, drawer: d };
+  }
+
+  function typeInto(el, text) {
+    el.focus();
+    if (el.isContentEditable) {
+      document.execCommand("selectAll", false);
+      document.execCommand("insertText", false, text);
+      return norm(el.innerText).includes(norm(text));
+    }
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set;
+    setter.call(el, text);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    return el.value === text;
+  }
+
+  function saveButton(d) {
+    return [...d.querySelectorAll("button, [role=button], [class*='sendMsg' i], [class*='send' i]")].find(e =>
+      visible(e) && (/^\s*(save|submit|send|next|continue|done)\s*$/i.test(e.innerText || "") || /sendMsg/i.test(cls(e)))) || null;
+  }
+
+  async function autoApply() {
+    if (applying) return;
+    applying = true;
+    const url = location.href.split("#")[0];
+    try { sessionStorage.removeItem("cmApply"); } catch (e) { /* ignore */ }
+    const bar = (m, tone) => banner(`<b>Career Manager – auto-apply</b> ${m} <span style="margin-left:auto"></span>` +
+      `<span data-close style="cursor:pointer;font-weight:700;padding:0 6px">✕</span>`, tone);
+    const st = await ask("apply_start", { url });
+    if (!st.ok) {
+      if (st.next_url && !st.error) {
+        const wait = Math.round(rnd(20, 30));
+        bar(`Not applied: ${esc(st.reason)} Next job in ${wait} s (${st.remaining} left)…`, "warn");
+        await sleep(wait * 1000);
+        location.href = st.next_url;
+      } else bar("Not applied: " + esc(st.error || st.reason), "warn");
+      return;
+    }
+    uncover();
+    bar(`Applying to <b>${esc(st.title)}</b> – ${esc(st.company)}… (please leave this tab open)`, "info");
+
+    const finish = async (outcome, detail, diag) => {
+      const r = await ask("apply_result", { url, outcome, detail, diag: diag || "" });
+      const tone = r.outcome === "applied" ? "ok" : r.outcome === "stopped" ? "bad" : "warn";
+      if (r.next_url) {
+        const wait = Math.round(rnd(30, 45));
+        bar(`${esc(r.message || detail)} Next job in ${wait} s (${r.remaining} left)…`, tone);
+        await sleep(wait * 1000);
+        location.href = r.next_url;
+      } else {
+        bar(`${esc(r.message || r.error || detail)} ` + (r.outcome === "stopped" ? "" : "<b>No more jobs waiting.</b>"), tone);
+      }
+    };
+    const h1 = document.querySelector("h1");
+    if (h1 && appliedOnPage(h1)) return finish("already_applied", "Naukri already shows Applied");
+    await sleep(rnd(3000, 6000)); // read the page like a person
+    let why = blockedReason();
+    if (why) return finish("stopped", why + " – stopped, nothing bypassed");
+    const b = applyButton(h1);
+    if (!b) {
+      if (applyHref() || [...document.querySelectorAll("a,button")].some(e => /apply on company site/i.test(e.innerText || "")))
+        return finish("company_site", "Naukri shows Apply on company site");
+      return finish("stopped", "Naukri's Apply button was not found", (headerScope(h1) || document.body).outerHTML.slice(0, 15000));
+    }
+    const before = document.body.innerText || "";
+    b.click();
+    const seen = {};
+    const t0 = Date.now();
+    while (Date.now() - t0 < 180000) {
+      await sleep(1500);
+      const ok = successText(h1, before);
+      if (ok) return finish("applied", ok);
+      why = blockedReason();
+      if (why) return finish("stopped", why + " – stopped, nothing bypassed");
+      const q = pendingQuestion();
+      if (!q) continue;
+      const k = q.text + "|" + q.options.map(o => o.label).join("|");
+      seen[k] = (seen[k] || 0) + 1;
+      if (seen[k] > 3) return finish("stopped", "Naukri kept asking: " + q.text, q.drawer.outerHTML.slice(0, 20000));
+      if (seen[k] > 1) continue; // answered already, waiting for Naukri's next step
+      bar(`Naukri asks: <i>${esc(q.text)}</i>`, "info");
+      const a = await ask("apply_answer", { url, question: q.text, options: q.options.map(o => o.label), kind: q.kind });
+      if (a.stop) return finish("needs_input", q.text);
+      if (a.error) return finish("stopped", a.error);
+      await sleep(rnd(1500, 3000));
+      let filled;
+      if (q.options.length) {
+        const o = q.options[a.option];
+        if (!o) return finish("stopped", "Could not pick an answer for: " + q.text, q.drawer.outerHTML.slice(0, 20000));
+        o.el.click();
+        if (o.input && !o.input.checked) o.input.click();
+        filled = !o.input || o.input.checked;
+      } else {
+        filled = typeInto(q.box, String(a.answer));
+      }
+      if (!filled) return finish("stopped", "Could not fill the answer for: " + q.text, q.drawer.outerHTML.slice(0, 20000));
+      await sleep(rnd(800, 1600));
+      const s = saveButton(q.drawer);
+      if (s) s.click();
+      else if (q.kind !== "chip") return finish("stopped", "Naukri's Save button was not found", q.drawer.outerHTML.slice(0, 20000));
+      await sleep(2500);
+    }
+    const d = drawer();
+    finish("stopped", "No confirmation from Naukri within 3 minutes – NOT recorded as applied",
+      (d || headerScope(h1) || document.body).outerHTML.slice(0, 20000));
   }
 
   // "Jobs you might be interested in" on the right of a job page: saved as leads (same checks as search results).

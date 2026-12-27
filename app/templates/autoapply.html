@@ -1,0 +1,38 @@
+{% extends "base.html" %}{% block title %}Auto-apply{% endblock %}
+{% block body %}
+<h2>Auto-apply on Naukri</h2>
+<p class="muted">Only jobs you ticked and approved with “Apply automatically” are here. Your Chrome opens them one at a time
+  (about 30–45 seconds apart) and clicks Naukri's own Apply button. Keep Chrome logged in to Naukri and leave the tab open.
+  The run stops at any CAPTCHA, login page or unexpected screen. Nothing is bypassed.</p>
+
+<div class="panel">
+  <h3 style="margin-top:0">Waiting to apply ({{ queue|length }})</h3>
+  {% if queue %}
+  <table class="small">{% for j in queue %}
+    <tr><td><a href="/job/{{ j.id }}">{{ j.title }}</a></td><td>{{ j.company }}</td><td>{{ j.status }}</td></tr>{% endfor %}
+  </table>
+  <p><a class="btn ok" href="/autoapply/go" target="_blank" rel="noopener">▶ Start applying</a>
+    <span class="small muted">opens the first job in a new Chrome tab; the same tab then moves on to the next job by itself.</span></p>
+  {% else %}<p class="muted">Nothing waiting. Tick jobs on the dashboard → Approve → keep “Apply automatically” ticked.</p>{% endif %}
+</div>
+
+<div class="panel">
+  <h3 style="margin-top:0">Results</h3>
+  {% if recent %}
+  <table class="small">
+    <tr><th>Job</th><th>Company</th><th>Now</th><th>What happened</th></tr>
+    {% for x in recent %}
+    <tr><td><a href="/job/{{ x.id }}">{{ x.title }}</a></td><td>{{ x.company }}</td>
+      <td><span class="st {{ x.status.split(' ')[0] }}">{{ x.status }}</span></td>
+      <td>{% if x.status == 'Applied' %}{{ x.confirmation or 'Applied' }}
+          {% else %}{{ x.failure_reason or x.a_status }}
+            {% if x.status == 'Pending Approval' %} – <a href="/job/{{ x.id }}#screening">answer the question, then approve again</a>{% endif %}
+            {% if x.status == 'Failed' %}
+            <form method="post" action="/autoapply/retry/{{ x.id }}" style="display:inline"><input type="hidden" name="_csrf" value="{{ csrf }}">
+              <button class="btn">Retry</button></form>{% endif %}
+          {% endif %}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}<p class="muted">No automatic applications yet.</p>{% endif %}
+</div>
+{% endblock %}
