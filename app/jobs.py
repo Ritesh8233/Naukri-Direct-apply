@@ -158,13 +158,32 @@ def mark_applied_external(con, job, evidence, stats=None):
     return jid
 
 
+_POSTED = re.compile(r"(\d+)\s*\+?\s*(day|week|month)s?\s+ago", re.I)
+
+
+def posted_text_days(text):
+    """Naukri's own "Posted" label ("2 days ago", "3+ weeks ago", "30+ days ago") as days, else None."""
+    m = _POSTED.search(text or "")
+    if not m:
+        return 0 if re.search(r"just now|few hours|today|hours? ago|minutes? ago", text or "", re.I) else None
+    n = int(m.group(1))
+    return n * {"day": 1, "week": 7, "month": 30}[m.group(2).lower()]
+
+
 def age_days(row):
     ref = row["posted_date"] or (row["first_seen"] or "")[:10]
     try:
         d = dt.date.fromisoformat(ref[:10])
+        age = (db.ist_now().date() - d).days
     except ValueError:
-        return None
-    return (db.ist_now().date() - d).days
+        age = None
+    # The job page's "Posted" label is Naukri's own word: a job it calls "3+ weeks ago" is never fresh,
+    # even when the search card gave no date (then first_seen would make it look new).
+    keys = row.keys() if hasattr(row, "keys") else row
+    label = posted_text_days(row["posted_text"]) if "posted_text" in keys else None
+    if label is not None and (age is None or label > age):
+        age = label
+    return age
 
 
 def rescore(con, job_id, p=None):
