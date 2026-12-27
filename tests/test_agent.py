@@ -247,6 +247,15 @@ assert sj["source"] == "suggested" and sj["target_group"] is not None, dict(sj)
 con.execute("UPDATE jobs SET verify_state='verified', nk_keyskills=1, nk_experience=1, experience_text='0-2 Yrs' WHERE id=?", (sj["id"],))
 allocate.allocate(con)
 assert con.execute("SELECT target_group FROM jobs WHERE id=?", (sj["id"],)).fetchone()[0] is None
+loc = jobs.parse_search_card("https://www.naukri.com/job-listings-ai-ml-engineer-optum-hyderabad-301126004825", "Ai Ml Engineer",
+                             "Ai Ml Engineer\nHybrid - Hyderabad, Bengaluru\nPosted 2 days ago")
+assert not loc.get("company"), loc
+loc2 = jobs.parse_search_card("https://www.naukri.com/job-listings-gen-ai-engineer-x-chennai-301126004826", "Gen AI Engineer",
+                              "Gen AI Engineer\nChennai\nPosted 1 day ago")
+assert not loc2.get("company"), loc2
+jid2, _ = jobs.add_job(con, {"url": card["url"], "title": card["title"], "company": "LearnTube.ai (Backed by Google)",
+                             "source": "capture"})
+assert con.execute("SELECT company FROM jobs WHERE id=?", (jid2,)).fetchone()[0] == "LearnTube.ai (Backed by Google)"
 ok("12 right-hand suggestions saved (cut-off company names dropped); unknown experience is checked first, then must fit")
 
 print(f"AGENT TESTS OK ({len(PASSED)} checks)")

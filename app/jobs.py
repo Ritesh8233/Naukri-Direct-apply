@@ -74,6 +74,8 @@ def add_job(con, job, stats=None):
                   "key_skills", "company_apply_url"):
             if job.get(k) and not ex[k]:
                 upd[k] = job[k]
+        if job.get("source") == "capture" and job.get("company") and job["company"] != ex["company"]:
+            upd["company"] = job["company"]
         if job.get("jd") and len(job["jd"]) > len(ex["jd"] or "") + 40:
             upd["jd"], upd["jd_source"] = job["jd"], job.get("jd_source", "")
         for k in ("app_method", "early_applicant"):
@@ -345,6 +347,16 @@ def _city_re():
     return re.compile(r"(?<![A-Za-z])(" + "|".join(re.escape(c) for c in matcher.CITIES) + r")(?![A-Za-z])", re.I)
 
 
+def _is_place(s):
+    """A location line ("Pune", "Hybrid - Pune, Chennai", "Mumbai (All Areas)", "Remote"), not a company."""
+    rest = re.sub(r"^(hybrid|remote|work from home|wfh|on-?site)\b\s*-?\s*", "", (s or "").strip(), flags=re.I)
+    if not rest:
+        return True
+    rest = _city_re().sub(" ", rest)
+    rest = re.sub(r"\b(all areas|ncr|india|pan india|and|or)\b|[(),/|&+-]", " ", rest, flags=re.I)
+    return not rest.strip()
+
+
 POSTED_RE = re.compile(r"(\d+\+?\s*days?\s*ago|today|just now|few hours? ago|\d+\s*hours?\s*ago)", re.I)
 
 
@@ -362,6 +374,8 @@ def parse_search_card(url, title, text):
         job["experience_text"] = m.group(0)
     start = lines.index(title) + 1 if title in lines else 0
     for cand in lines[start:start + 4]:
+        if _is_place(cand):
+            break                                   # reached the location line: the card shows no company
         if not re.search(r"\d+\s*(-|–)\s*\d+\s*yrs|reviews?$|^\d(\.\d)?$|₹|not disclosed|^\d+$", cand, re.I):
             if not re.search(r"(\.\.\.|…)$", cand):   # cut-off name on a suggestion card
                 job["company"] = cand
