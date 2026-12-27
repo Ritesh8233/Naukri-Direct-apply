@@ -29,7 +29,7 @@ ROLE_TOPIC = re.compile(r"\b(data scien\w*|machine learning|ml|ai|a\.i\.|gen ?ai
                         r"artificial intelligence)\b", re.I)
 # ... and be an engineer / scientist / developer job (not consultant, analyst, researcher, manager ...).
 ROLE_KIND = re.compile(r"\b(engineer\w*|scientist\w*|science|developer\w*)\b", re.I)
-NOT_ROLE = re.compile(r"\b(intern|internship|trainee|apprentice|fresher|data engineer\w*|data analy\w*|"
+NOT_ROLE = re.compile(r"\b(intern|internship|trainee|trainer|teacher|tutor|faculty|instructor|mentor|qa|quality assurance|tester|apprentice|fresher|data engineer\w*|data analy\w*|"
                       r"business intelligence|bi developer|etl)\b", re.I)
 
 
