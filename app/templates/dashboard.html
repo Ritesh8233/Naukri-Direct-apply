@@ -28,7 +28,7 @@
       {{ x.to_verify }} waiting for the Naukri check{% if x.shortfall %} · <b style="color:#b45309">short by {{ x.shortfall }}</b>{% endif %}</span>
     </a>{% endif %}{% endfor %}
   </div>
-  <p class="small muted" style="margin:8px 0 0">Roles: Data Scientist, AI Engineer, Agentic AI / Gen AI Engineer, Machine Learning Engineer only. Naukri filters: Experience 3 yrs; Freshness 3 days, 7 days only while a section is short. Foreign MNC 20 + Indian MNC 20 companies; if they are short, “Other companies” fills the gap (also needs ✓ Early Applicant or ✓ Location). One job per company (the freshest). Never padded – a shortfall is reported.</p>
+  <p class="small muted" style="margin:8px 0 0">Roles: Data Scientist, AI Engineer, Agentic AI / Gen AI Engineer, Machine Learning Engineer only. Naukri filters: Experience 3 yrs; Freshness 3 days, 7 days only while a section is short. Foreign MNC 20 + Indian MNC 20 companies; if they are short, “Other companies” fills the gap (same ✓ Keyskills + ✓ Work Experience rule). One job per company (the freshest). Never padded – a shortfall is reported.</p>
   {% if unknown_cos %}<p class="small" style="margin:6px 0 0"><span class="dot u">{{ unknown_cos }} compan{{ 'y' if unknown_cos==1 else 'ies' }} without a type</span> — not considered until classified. <a href="/companies?show=unknown">Classify →</a></p>{% endif %}
 </div>
 <div class="panel">

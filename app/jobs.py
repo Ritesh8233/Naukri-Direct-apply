@@ -47,6 +47,8 @@ def add_job(con, job, stats=None):
     """Insert a job unless it is already known. Returns (job_id, outcome).
     outcome: new | updated | already_applied | rejected_before | known | duplicate"""
     stats = stats if stats is not None else {}
+    if "@" in (job.get("company") or ""):   # a recruiter mailbox shown where the company should be: not a name
+        job = {k: v for k, v in job.items() if k != "company"}
     job = {k: (v.strip() if isinstance(v, str) else v) for k, v in job.items() if not k.startswith("_")}
     job["naukri_job_id"] = job.get("naukri_job_id") or naukri_id(job.get("url"))
     job["posted_date"] = job.get("posted_date") or posted_from_id(job["naukri_job_id"])

@@ -4,8 +4,8 @@
 Naukri filters, always: Experience 3 years; Freshness 3 days, widened to 7 days only when a section is short.
 Section A  foreign_mnc  Company type "Foreign MNC"   target 20 different companies
 Section B  indian_mnc   Company type "Indian MNC"    target 20 different companies
-Section C  other        no Company type filter       fills ONLY what A + B are short of, and a job there also
-                        needs ✓ Early Applicant OR ✓ Location on Naukri (stricter, because the company type is unknown)
+Section C  other        no Company type filter       fills ONLY what A + B are short of (same rule: ✓ Keyskills AND
+                        ✓ Work Experience; Early Applicant / Location not required – your rule of 27 Dec 2026)
 One job per company (the freshest). Never padded: a shortfall is reported.
 
 Roles (your Naukri preferred roles): Data Scientist first, then AI Engineer, Agentic AI Engineer,
@@ -19,7 +19,7 @@ from . import companies, db, jobs as jobsmod, matcher
 TARGETS = {"foreign_mnc": 20, "indian_mnc": 20, "other": 0}   # "other" target = shortfall of A + B
 MAIN = ("foreign_mnc", "indian_mnc")
 GROUP_LABEL = {"foreign_mnc": "Foreign MNC", "indian_mnc": "Indian MNC",
-               "other": "Other companies (fills the gap; needs ✓ Early Applicant or ✓ Location too)"}
+               "other": "Other companies (fills the gap)"}
 TIERS = (3, 7)
 OPEN = ("Discovered", "Shortlisted", "Saved", "Pending Approval", "Approved")
 SENIOR = re.compile(r"\b(senior|sr|lead|architect|manager|principal|head|director|vp|staff)\b", re.I)
@@ -107,10 +107,10 @@ def is_green(r):
 
 
 def shows(r, group):
-    """Displayed in its section: ✓✓, and for Section C also ✓ Early Applicant or ✓ Location."""
+    """Displayed in its section: Naukri shows ✓ Keyskills AND ✓ Work Experience (every section, C included)."""
     if not is_green(r):
         return False
-    return group != "other" or r["nk_early"] == 1 or r["nk_location"] == 1
+    return True
 
 
 def allocate(con, have=None):

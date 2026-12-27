@@ -116,10 +116,8 @@ assert not (set(group("foreign_mnc")) | set(group("indian_mnc"))) & {st, est, un
 assert {st, est, unk} <= set(group("other")), "non-MNC companies go to the fallback section C"
 assert companies.category_of(con, "Mystery Pvt Ltd") == "unknown"
 green(st, est, unk)
-assert shown("other") == [], "C needs ✓ Early Applicant or ✓ Location as well"
-con.execute("UPDATE jobs SET nk_early=1 WHERE id=?", (st,)); con.execute("UPDATE jobs SET nk_location=1 WHERE id=?", (est,))
-assert set(shown("other")) == {st, est} and allocate.section_summary(con, "other")["target"] == 40
-ok("7. startups / corporates / unknown never in the MNC sections; in C only with ✓✓ + ✓ Early Applicant or ✓ Location")
+assert set(shown("other")) == {st, est, unk} and allocate.section_summary(con, "other")["target"] == 40
+ok("7. startups / corporates / unknown never in the MNC sections; in C with ✓ Keyskills + ✓ Work Experience (no extra tick needed)")
 
 reset()
 E = {e: mk(f"Exp{i}", "foreign_mnc", 1, exp=e) for i, e in enumerate(
