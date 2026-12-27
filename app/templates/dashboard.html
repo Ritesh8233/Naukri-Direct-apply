@@ -28,7 +28,7 @@
       {{ x.to_verify }} waiting for the Naukri check{% if x.shortfall %} · <b style="color:#b45309">short by {{ x.shortfall }}</b>{% endif %}</span>
     </a>{% endfor %}
   </div>
-  <p class="small muted" style="margin:8px 0 0">Freshness: last 3 days first; widened to 7, then 15 days only while a section is under its target. Experience asked must allow ~3 years and be under 5 years; senior / lead / architect / manager / principal titles only when their experience fits. Never padded – a shortfall is reported.</p>
+  <p class="small muted" style="margin:8px 0 0">One job per company: the freshest (equal age: higher AI match). Freshness: last 3 days first; widened to 7, then 15 days only while a section is under its target. Experience asked must allow ~3 years and be under 5 years; senior / lead / architect / manager / principal titles only when their experience fits. Never padded – a shortfall is reported.</p>
   {% if unknown_cos %}<p class="small" style="margin:6px 0 0"><span class="dot u">{{ unknown_cos }} compan{{ 'y' if unknown_cos==1 else 'ies' }} without a type</span> — not considered until classified. <a href="/companies?show=unknown">Classify →</a></p>{% endif %}
 </div>
 <div class="panel">
@@ -58,7 +58,7 @@
 <form method="post" action="/bulk" id="bulk">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 {% for s in sections %}
-<h3 id="{{ 'foreign_mnc' if loop.first else 'indian_mnc' }}" style="margin:18px 0 6px">Section {{ 'A' if loop.first else 'B' }} · {{ s.label }} — {{ s.companies }} / {{ s.target }} companies, {{ s.jobs }} job{{ 's' if s.jobs!=1 }}{% if s.shortfall %} <small style="color:#b45309">(short by {{ s.shortfall }}; {{ s.to_verify }} still to check on Naukri)</small>{% endif %}</h3>
+<h3 id="{{ 'foreign_mnc' if loop.first else 'indian_mnc' }}" style="margin:18px 0 6px">Section {{ 'A' if loop.first else 'B' }} · {{ s.label }} — {{ s.companies }} / {{ s.target }} companies (1 freshest job each){% if s.same_company_hidden %} <small class="muted">· {{ s.same_company_hidden }} more from the same companies hidden</small>{% endif %}{% if s.shortfall %} <small style="color:#b45309">(short by {{ s.shortfall }}; {{ s.to_verify }} still to check on Naukri)</small>{% endif %}</h3>
 <div class="scroll"><table>
 <thead><tr><th></th><th>Company</th><th>Type</th><th>Job title</th><th>Location</th><th>Experience</th><th>Keyskills</th><th>Work exp.</th><th>Posted</th><th>Match</th><th>Salary</th><th>Work mode</th><th>JD</th><th>Apply link</th><th>Status</th></tr></thead>
 <tbody>

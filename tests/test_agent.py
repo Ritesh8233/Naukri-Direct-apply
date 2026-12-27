@@ -197,4 +197,28 @@ r = c.post("/agent", data={"_csrf": "bad", "action": "run"})
 assert r.status_code in (400, 403), r.status_code
 ok("9 control center + job panels render; Offer blocked before Applied (no crash); CSRF still enforced")
 
+# 10. one job per company on the dashboard: the freshest wins
+import datetime as dt  # noqa: E402
+from app import allocate, companies  # noqa: E402
+companies.upsert(con, "Globex Systems", "foreign_mnc", "naukri-filter", "high")
+ids = []
+for n, age in ((20, 5), (21, 1), (22, 2)):
+    d = db.ist_now().date() - dt.timedelta(days=age)
+    jid, _ = jobs.add_job(con, {"url": f"https://www.naukri.com/job-listings-ml-engineer-globex-{d:%d%m%y}{n:06d}",
+                                "title": f"ML Engineer {n}", "company": "Globex Systems", "experience_text": "2-6 Yrs",
+                                "location": "Pune", "posted_date": d.isoformat(), "posted_text": f"{age} days ago",
+                                "source": "search", "jd": JD})
+    jobs.rescore(con, jid)
+    con.execute("UPDATE jobs SET verify_state='verified', nk_keyskills=1, nk_experience=1 WHERE id=?", (jid,))
+    ids.append(jid)
+companies.sync_jobs(con)
+allocate.allocate(con)
+sec = allocate.section_summary(con, "foreign_mnc")
+globex = [r["id"] for r in sec["rows"] if r["company"] == "Globex Systems"]
+assert globex == [ids[1]], (globex, ids)
+assert sec["same_company_hidden"] >= 2
+q = c.get("/")
+assert q.status_code == 200 and b"1 freshest job each" in q.data
+ok("10 dashboard: one job per company (the freshest, 1 day old), 2 older Globex jobs hidden")
+
 print(f"AGENT TESTS OK ({len(PASSED)} checks)")

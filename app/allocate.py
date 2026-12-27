@@ -123,9 +123,16 @@ def section_summary(con, group):
         shown = [r for r in green if _age(r) <= window]
         if len({r["company_norm"] for r in shown}) >= TARGETS[group]:
             break
+    # One job per company: the freshest; equal age -> higher weighted (AI) match -> lower id.
+    score = {r[0]: r[1] for r in con.execute("SELECT job_id, score FROM job_analysis")}
+    best = {}
+    for r in sorted(shown, key=lambda r: (_age(r), -(score.get(r["id"]) or r["match_pct"] or 0), r["id"])):
+        best.setdefault(r["company_norm"] or r["company"], r)
+    hidden = len(shown) - len(best)
+    shown = sorted(best.values(), key=lambda r: (_age(r), -(score.get(r["id"]) or 0)))
     return {
         "label": GROUP_LABEL[group], "target": TARGETS[group], "window_days": window,
-        "companies": len({r["company_norm"] for r in shown}), "jobs": len(shown),
+        "companies": len(shown), "jobs": len(shown), "same_company_hidden": hidden,
         "to_verify": sum(1 for r in rows if r["verify_state"] != "verified"),
         "shortfall": max(0, TARGETS[group] - len({r["company_norm"] for r in shown})),
         "rows": shown,

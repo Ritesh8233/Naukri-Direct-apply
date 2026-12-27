@@ -631,7 +631,9 @@ def job_attach(jid):
 CHECK_QUEUE = ("status IN ('Discovered','Shortlisted','Saved') AND url LIKE 'https://www.naukri.com/job-listings-%' "
                "AND (COALESCE(verify_state,'unverified')='unverified' OR (verify_state='unreadable' "
                "AND COALESCE(verify_attempts,0)<3 AND COALESCE(last_attempt_at,'')<?)) "
-               "AND target_group IS NOT NULL")  # only Foreign / Indian MNC candidates (company type known)
+               "AND target_group IS NOT NULL "  # only Foreign / Indian MNC candidates (company type known)
+               "AND COALESCE(company_norm,'') NOT IN (SELECT company_norm FROM jobs WHERE target_group IS NOT NULL "
+               "AND company_norm IS NOT NULL AND " + GREEN + ")")  # company already has a ✓✓ job: one per company
 CHECK_ORDER = ("CASE target_group WHEN 'foreign_mnc' THEN 0 ELSE 1 END, group_rank, CASE bucket WHEN '3d' THEN 0 ELSE 1 END, "
                "CASE verify_state WHEN 'unreadable' THEN 1 ELSE 0 END, posted_date DESC, id")
 
