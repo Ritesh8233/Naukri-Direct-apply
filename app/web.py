@@ -31,7 +31,6 @@ VIEWS = {
     "pending": ("Pending approval", GREEN + " AND status='Pending Approval'"),
     "approved": ("Approved – apply now", GREEN + " AND status IN ('Approved','Submitting')"),
     "saved": ("Saved", GREEN + " AND saved=1 AND status NOT IN ('Applied','Rejected','Duplicate Skipped','Expired')"),
-    "applied": ("Applied", GREEN + " AND status='Applied'"),
     "failed": ("Failed", GREEN + " AND status='Failed'"),
 }
 FILTERS = {  # dashboard filter -> SQL (values are fixed here, never taken from the request)
@@ -212,8 +211,8 @@ def dashboard():
 
 
 # Your Naukri preferred roles (27 Dec 2026): Data Scientist first, then AI Engineer and its kinds.
-SEARCH_KEYWORDS = ["Data Scientist", "AI Engineer", "Agentic AI Engineer", "Generative AI Engineer",
-                   "Machine Learning Engineer"]
+SEARCH_KEYWORDS = ["AI Engineer", "Data Scientist", "Machine Learning Engineer", "Agentic AI Engineer",
+                   "Generative AI Engineer"]  # one role per search, in this order (27 Dec)
 # Naukri "Company type" codes, confirmed on 26-12-2026 by opening each link and reading which filter
 # Naukri ticked: 213 = Foreign MNC, 211 = Corporate, 62 = Startup, 63 = Others. Indian MNC: code not
 # confirmed yet -> that link has no code; tick "Indian MNC" on the page (the extension records it).
