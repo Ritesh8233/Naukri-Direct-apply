@@ -2,8 +2,8 @@
 # Daily Naukri run on the owner's PC (Windows Task Scheduler, 10:00 IST). Opens Naukri pages in the owner's
 # own Chrome (Default profile, logged in) at a human pace; the Chrome extension reads Naukri's own ticks.
 # Stops at the first sign of a CAPTCHA / login wall. Never bypasses anything. Target: 50 jobs on the dashboard.
-LOG_DIR="/c/Ritesh8233/job-hunt-logs"; mkdir -p "$LOG_DIR"
-exec >> "$LOG_DIR/naukri-$(date +%Y-%m-%d).log" 2>&1
+LOG_DIR="/c/Ritesh8233/job-hunt-logs"; mkdir -p "$LOG_DIR"; LOG="$LOG_DIR/naukri-$(date +%Y-%m-%d).log"
+exec >> "$LOG" 2>&1
 echo "=== $(date) daily Naukri run ==="
 SRV='cd /opt/job-hunt/code && sudo -u jobhunt env JOBHUNT_HOME=/opt/job-hunt PYTHONPATH=/opt/job-hunt/code python3'
 chrome() { powershell.exe -NoProfile -Command "Start-Process chrome -ArgumentList '--profile-directory=Default','$1'" >/dev/null 2>&1; }
@@ -27,6 +27,7 @@ for age in 3 7; do
         [ "$age" = 3 ] && [ $pg -gt 2 ] && continue      # 3-day lists are short; 7-day pass goes deeper
         p=""; [ $pg -gt 1 ] && p="-$pg"
         u="https://www.naukri.com/${s}-jobs${p}?k=${q}&experience=3&jobAge=${age}${t}"
+        grep -qF "search $u" "$LOG" && continue           # already searched today (paused / resumed run): never repeat
         chrome "$u"; echo "$(date +%T) search $u"; sleep $((6 + RANDOM % 5))
       done
     done
