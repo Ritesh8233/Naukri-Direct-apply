@@ -72,7 +72,7 @@ def _open():
                             "api_apply_result"):  # these check the capture key themselves
         return
     if not session.get("ok"):
-        return redirect(url_for("login", next=request.path))
+        return redirect(url_for("login", next=request.full_path.rstrip("?")))  # keep ?ids=... (review page)
     if request.method == "POST" and request.form.get("_csrf") != session.get("csrf"):
         abort(400, "Form expired – reload the page and try again.")
 
