@@ -27,7 +27,7 @@ for age in 3 7; do
         [ "$age" = 3 ] && [ $pg -gt 2 ] && continue      # 3-day lists are short; 7-day pass goes deeper
         p=""; [ $pg -gt 1 ] && p="-$pg"
         u="https://www.naukri.com/${s}-jobs${p}?k=${q}&experience=3&jobAge=${age}${t}"
-        grep -qF "search $u" "$LOG" && continue           # already searched today (paused / resumed run): never repeat
+        awk -v u="$u" '$2=="search" && $3==u {f=1} END {exit !f}' "$LOG" && continue   # exact address already searched today: never repeat
         chrome "$u"; echo "$(date +%T) search $u"; sleep $((6 + RANDOM % 5))
       done
     done
